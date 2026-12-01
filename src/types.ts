@@ -2,6 +2,8 @@ export type ShapeType = 'BLACHA' | 'CEOWNIK' | 'DWUTEOWNIK' | 'PRET_OKRAGLY' | '
 
 export type ProfileSystem = 'UNP' | 'INP';
 
+export type RoundBarType = 'zwykly' | 'ciagniony' | 'zebrowany';
+
 export interface StandardProfile {
   name: string;
   system: ProfileSystem;
@@ -29,6 +31,7 @@ export interface CalculationItem {
   notes?: string;
   pipeMode?: 'pieces' | 'meters';
   pipeType?: 'zwykla' | 'wiertnicza';
+  roundBarType?: RoundBarType;
   isManualPipe?: boolean;
   customName?: string; // nazwa/typ elementu dla pozycji nieliczonej (INNY)
   customDimensions?: string; // wymiary lub opis dla pozycji nieliczonej (INNY)
@@ -60,6 +63,7 @@ export interface AnalyzedItem {
   originalText?: string; // np. "H6 - 2500x3000 - 1,3,5,8,20,4"
   pipeMode?: 'pieces' | 'meters';
   pipeType?: 'zwykla' | 'wiertnicza';
+  roundBarType?: RoundBarType;
   customName?: string;
   customDimensions?: string;
 }

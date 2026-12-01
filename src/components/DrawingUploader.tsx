@@ -1,8 +1,15 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Upload, FileImage, Cpu, CheckCircle2, AlertCircle, RefreshCw, Pencil, Trash2, X } from 'lucide-react';
-import { MultiAnalysisResult, ShapeType, AnalyzedItem, ProfileSystem } from '../types';
+import { MultiAnalysisResult, ShapeType, AnalyzedItem, ProfileSystem, RoundBarType } from '../types';
 import { calculateWeight } from '../utils/calculator';
 import { STANDARD_CHANNELS, STANDARD_IBEAMS, findStandardProfile } from '../data/profiles';
+
+function generateItemId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `id_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
 
 interface DrawingUploaderProps {
   onAnalysisComplete: (result: MultiAnalysisResult) => void;
@@ -27,6 +34,7 @@ interface EditableAnalyzedItem {
   selected: boolean;
   pipeMode?: 'pieces' | 'meters';
   pipeType?: 'zwykla' | 'wiertnicza';
+  roundBarType?: RoundBarType;
 }
 
 // Helper to extract sequential items and their total sum
@@ -92,6 +100,7 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
   const [editFlangeThickness, setEditFlangeThickness] = useState<number | ''>('');
   const [editPipeMode, setEditPipeMode] = useState<'pieces' | 'meters'>('pieces');
   const [editPipeType, setEditPipeType] = useState<'zwykla' | 'wiertnicza'>('zwykla');
+  const [editRoundBarType, setEditRoundBarType] = useState<RoundBarType>('zwykly');
   const [editCustomName, setEditCustomName] = useState('');
   const [editCustomDimensions, setEditCustomDimensions] = useState('');
 
@@ -111,30 +120,30 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
   };
 
   const optimizeImageClientSide = async (file: File): Promise<{ base64: string; mimeType: string }> => {
-    const isHeic = file.name.toLowerCase().endsWith('.heic') || file.name.toLowerCase().endsWith('.heif') || file.type === 'image/heic' || file.type === 'image/heif';
+    const isHeic = /\.(heic|heif)$/i.test(file.name) || file.type === 'image/heic' || file.type === 'image/heif';
     
-    // For standard images (JPEG, PNG, WebP), resize directly on canvas in the browser (takes ~40ms)
-    // This reduces a 15-25MB camera photo down to ~300KB before network transmission!
+    // For standard images (JPEG, PNG, WebP), resize via ObjectURL + canvas (low memory, high sharpness 2400px)
     if (!isHeic && typeof window !== 'undefined') {
+      let objectUrl: string | null = null;
       try {
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result as string);
-          reader.onerror = reject;
-          reader.readAsDataURL(file);
-        });
-
+        objectUrl = URL.createObjectURL(file);
         const img = new Image();
-        const loaded = new Promise<void>((resolve, reject) => {
-          img.onload = () => resolve();
-          img.onerror = reject;
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('Image decode timeout')), 15000);
+          img.onload = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          img.onerror = (err) => {
+            clearTimeout(timer);
+            reject(err);
+          };
+          img.src = objectUrl!;
         });
-        img.src = dataUrl;
-        await loaded;
 
-        const maxDim = 1400;
-        let width = img.width;
-        let height = img.height;
+        const maxDim = 2400;
+        let width = img.naturalWidth || img.width;
+        let height = img.naturalHeight || img.height;
         if (width > maxDim || height > maxDim) {
           if (width > height) {
             height = Math.round((height * maxDim) / width);
@@ -151,14 +160,21 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
         const ctx = canvas.getContext('2d');
         if (ctx) {
           ctx.drawImage(img, 0, 0, width, height);
-          const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.82);
-          return {
-            base64: compressedDataUrl.split(',')[1],
-            mimeType: 'image/jpeg'
-          };
+          const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.9);
+          const base64 = compressedDataUrl.split(',')[1];
+          if (base64) {
+            return {
+              base64,
+              mimeType: 'image/jpeg'
+            };
+          }
         }
       } catch (clientOptErr) {
         console.warn('Client-side canvas optimization fallback to raw FileReader:', clientOptErr);
+      } finally {
+        if (objectUrl) {
+          URL.revokeObjectURL(objectUrl);
+        }
       }
     }
 
@@ -188,8 +204,9 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
   };
 
   const processFile = async (file: File) => {
-    const isHeic = file.name.toLowerCase().endsWith('.heic') || file.name.toLowerCase().endsWith('.heif') || file.type === 'image/heic' || file.type === 'image/heif';
-    if (!file.type.startsWith('image/') && !isHeic) {
+    const isHeic = /\.(heic|heif)$/i.test(file.name) || file.type === 'image/heic' || file.type === 'image/heif';
+    const isImageExt = /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(file.name);
+    if (!file.type.startsWith('image/') && !isHeic && !isImageExt) {
       setError('Przesłany plik musi być obrazem (PNG, JPG, JPEG, HEIC).');
       return;
     }
@@ -201,15 +218,15 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
     setLocalItems([]);
     isUserCancelledRef.current = false;
     
-    // Create preview
+    // Create lightweight preview using ObjectURL
     if (isHeic) {
       setImagePreview('HEIC_PREVIEW_PLACEHOLDER');
     } else {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setImagePreview(reader.result as string);
-      };
-      reader.readAsDataURL(file);
+      const previewUrl = URL.createObjectURL(file);
+      setImagePreview(prev => {
+        if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+        return previewUrl;
+      });
     }
 
     const controller = new AbortController();
@@ -237,9 +254,27 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
         signal: controller.signal
       });
 
+      const contentType = response.headers.get('content-type') || '';
+      const rawBody = await response.text();
+      const trimmedBody = rawBody.trim();
+      const isHtmlResponse = trimmedBody.startsWith('<!') || trimmedBody.startsWith('<html') || contentType.includes('text/html');
+
       if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        let rawMsg = errData.error || 'Wystąpił błąd podczas analizy obrazu.';
+        let errData: any = {};
+        if (!isHtmlResponse && trimmedBody) {
+          try {
+            errData = JSON.parse(trimmedBody);
+          } catch {
+            // ignore JSON parse error on error response
+          }
+        }
+        let rawMsg = errData.error || (
+          response.status === 413
+            ? 'Zdjęcie jest zbyt duże do przesłania. Spróbuj zrobić zdjęcie w niższej rozdzielczości.'
+            : (response.status === 502 || response.status === 503 || response.status === 504)
+              ? 'Przekroczono czas odpowiedzi serwera lub serwer jest chwilowo niedostępny. Spróbuj ponownie za chwilę.'
+              : 'Wystąpił błąd podczas analizy obrazu.'
+        );
         if (typeof rawMsg === 'string' && (rawMsg.startsWith('{') || rawMsg.includes('"error"'))) {
           try {
             const parsed = JSON.parse(rawMsg);
@@ -254,21 +289,63 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
         throw new Error(rawMsg);
       }
 
-      const data: MultiAnalysisResult = await response.json();
+      if (isHtmlResponse || !trimmedBody) {
+        throw new Error('Serwer zwrócił stronę HTML zamiast danych JSON (sesja podglądu mogła wygasnąć lub serwer się restartuje). Odśwież stronę i spróbuj ponownie.');
+      }
+
+      let data: MultiAnalysisResult;
+      try {
+        data = JSON.parse(trimmedBody);
+      } catch {
+        throw new Error('Otrzymano nieprawidłową odpowiedź z serwera skanera AI. Odśwież stronę i spróbuj ponownie.');
+      }
+
       setAnalysisResult(data);
       const sanitized = (data.items || []).map(item => {
         let detectedType = item.detectedType;
-        let h = item.h;
-        let width = item.width;
-        let webThickness = item.webThickness;
+        let h = Number(item.h) || 0;
+        let width = Number(item.width) || 0;
+        let length = Number(item.length) || 0;
+        let quantity = Math.max(1, Math.round(Number(item.quantity) || 1));
+        let webThickness = item.webThickness ? Number(item.webThickness) : null;
         const rawText = item.originalText || '';
+        const textLower = rawText.toLowerCase();
+
+        const standardProfileName = (item.standardProfileName && item.standardProfileName !== 'null') ? item.standardProfileName : null;
+
+        // Safeguard: recognize RURA_OKRAGLA notation like "R ∅ 38x8", "R ø 38x8", "RO 60,3x3,2", "∅38x8" before PRET_PLASKI / RURA
+        const isAngle = /^(?:L\s|katownik|kątownik)/i.test(rawText.trim());
+        const threeDimMatch = rawText.match(/\b(\d{1,3})\s*[xX*]\s*(\d{1,3})\s*[xX*]\s*(\d+(?:[.,]\d+)?)\b/);
+        const ruraOkraglaMatch = !threeDimMatch && !isAngle
+          ? rawText.match(/(?:(?:^|\b)(?:rura(?:\s+okr(?:ągła|agla|\.?))?|ro|r)\s*(?:[∅øØ]|fi)?|(?:[∅øØ]|fi))\s*(\d+(?:[.,]\d+)?)\s*[xX*]\s*(\d+(?:[.,]\d+)?)/i)
+          : null;
+        const hasGenericPipeKeyword = /\bwiert|zwyk[łl]a\b/i.test(textLower);
+
+        if (ruraOkraglaMatch && !hasGenericPipeKeyword) {
+          const d1 = parseFloat(ruraOkraglaMatch[1].replace(',', '.'));
+          const d2 = parseFloat(ruraOkraglaMatch[2].replace(',', '.'));
+          if (d1 > 0 && d2 > 0) {
+            detectedType = 'RURA_OKRAGLA';
+            h = Math.max(d1, d2);
+            width = h;
+            webThickness = Math.min(d1, d2);
+          }
+        }
+
+        // Safeguard: distinguish round bar variants (zwykły/ciągniony/żebrowany) from pipe variants (zwykła/wiertnicza)
+        const hasRoundBarKeyword = /(?:ciąg|ciagn|żeb|zeb|(?:^|[\s0-9])(?:że|ze)(?:\b|\s|$|\.)|zwyk[łl]y|(?:^|[\s0-9])zwy\.?(?:\b|\s|$)|\bpręt|\bpret)/i.test(textLower);
+        const hasPipeExplicitKeyword = /\brura\b|wiert|zwyk[łl]a/i.test(textLower);
+
+        if (hasRoundBarKeyword && !hasPipeExplicitKeyword && detectedType !== 'RURA_OKRAGLA') {
+          detectedType = 'PRET_OKRAGLY';
+        } else if (/zwyk[łl]a|wiert/i.test(textLower) && detectedType !== 'RURA_OKRAGLA' && detectedType !== 'PRET_OKRAGLY') {
+          detectedType = 'RURA';
+        }
 
         // Safeguard: 3 dimensions (e.g. 80x80x5, 60x40x3) or square cross-section (80x80) is ALWAYS a box profile
-        const threeDimMatch = rawText.match(/\b(\d{1,3})\s*[xX*]\s*(\d{1,3})\s*[xX*]\s*(\d+(?:[.,]\d+)?)\b/);
-        const isAngle = /^(?:L\s|katownik|kątownik)/i.test(rawText.trim());
-        const isRound = /(?:rura okr|ro\b|fi\s|ø)/i.test(rawText.toLowerCase());
+        const isRound = /(?:rura|\bro\b|\bfi\b|[ø∅Ø]|(?:^|\b)r\s*(?:[ø∅Ø]|fi|\d+\s*[xX*])|zwyk[łl]|wiert|ciąg|ciagn|żeb|zeb)/i.test(rawText);
 
-        if (!isAngle && !isRound && (threeDimMatch || (detectedType === 'PRET_PLASKI' && (h === width || webThickness)))) {
+        if (!isAngle && !isRound && detectedType !== 'RURA_OKRAGLA' && (threeDimMatch || (detectedType === 'PRET_PLASKI' && (h === width || webThickness)))) {
           if (threeDimMatch) {
             const d1 = parseFloat(threeDimMatch[1]);
             const d2 = parseFloat(threeDimMatch[2]);
@@ -279,19 +356,46 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
               width = Math.min(d1, d2);
               webThickness = w;
             }
-          } else if (detectedType === 'PRET_PLASKI' && h === width && (h || 0) >= 20) {
+          } else if (detectedType === 'PRET_PLASKI' && h === width && h >= 20) {
             detectedType = 'PROFIL_ZAMKNIETY';
             webThickness = webThickness || 3;
           }
         }
 
+        const isStandard = (detectedType === 'CEOWNIK' || detectedType === 'DWUTEOWNIK') ? Boolean(item.isStandard) : false;
+        const pipeMode = detectedType === 'RURA' ? (item.pipeMode === 'meters' ? 'meters' : 'pieces') : undefined;
+        const pipeType = detectedType === 'RURA'
+          ? (item.pipeType === 'wiertnicza' || textLower.includes('wiert') ? 'wiertnicza' : 'zwykla')
+          : undefined;
+        let roundBarType: RoundBarType | undefined = undefined;
+        if (detectedType === 'PRET_OKRAGLY') {
+          if (/ciąg|ciagn/i.test(textLower) || item.roundBarType === 'ciagniony') {
+            roundBarType = 'ciagniony';
+          } else if (/żeb|zeb|(?:^|[\s0-9])(?:że|ze)(?:\b|\s|$|\.)/i.test(textLower) || item.roundBarType === 'zebrowany') {
+            roundBarType = 'zebrowany';
+          } else {
+            roundBarType = 'zwykly';
+          }
+        }
+
+        if (detectedType === 'RURA' && pipeMode === 'pieces') {
+          length = 0;
+        }
+
         return {
           ...item,
           detectedType,
+          isStandard,
+          standardProfileName: isStandard ? standardProfileName : null,
           h,
-          width,
+          width: (detectedType === 'RURA' || detectedType === 'RURA_OKRAGLA' || detectedType === 'PRET_OKRAGLY' || detectedType === 'PRET_KWADRATOWY') ? h : width,
+          length,
+          quantity,
           webThickness,
-          id: crypto.randomUUID(),
+          pipeMode,
+          pipeType,
+          roundBarType,
+          id: generateItemId(),
           selected: true,
         };
       });
@@ -339,13 +443,18 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     e.preventDefault();
-    if (e.target.files && e.target.files[0]) {
-      processFile(e.target.files[0]);
+    const file = e.target.files?.[0];
+    // Reset input value immediately so selecting the same file again still triggers onChange
+    e.target.value = '';
+    if (file) {
+      processFile(file);
     }
   };
 
   const onButtonClick = () => {
-    fileInputRef.current?.click();
+    if (!loading) {
+      fileInputRef.current?.click();
+    }
   };
 
   const deleteItem = (id: string) => {
@@ -362,18 +471,22 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
 
   // Open the edit modal (identical to CalculationList.tsx)
   const startEdit = (item: EditableAnalyzedItem, index: number) => {
+    const validTypes: ShapeType[] = ['BLACHA', 'CEOWNIK', 'DWUTEOWNIK', 'PRET_OKRAGLY', 'PRET_KWADRATOWY', 'PRET_PLASKI', 'PROFIL_ZAMKNIETY', 'RURA', 'RURA_OKRAGLA', 'KATOWNIK', 'INNY'];
+    const safeType: ShapeType = validTypes.includes(item.detectedType) ? item.detectedType : 'RURA';
+    const isStandardType = safeType === 'CEOWNIK' || safeType === 'DWUTEOWNIK';
+
     setEditingItem(item);
     setEditingIndex(index);
-    setEditType(item.detectedType);
-    setEditIsStandard(item.isStandard);
+    setEditType(safeType);
+    setEditIsStandard(isStandardType ? Boolean(item.isStandard) : false);
     
-    if (item.isStandard && item.standardProfileName) {
+    if (isStandardType && item.isStandard && item.standardProfileName) {
       const found = findStandardProfile(item.standardProfileName);
-      const sys = found?.system || (item.detectedType === 'CEOWNIK' ? 'UNP' : 'INP');
+      const sys = found?.system || (safeType === 'CEOWNIK' ? 'UNP' : 'INP');
       setEditProfileSystem(sys);
       setEditProfileName(item.standardProfileName);
     } else {
-      if (item.detectedType === 'CEOWNIK') {
+      if (safeType === 'CEOWNIK') {
         const savedSys = (localStorage.getItem('biastal_pref_ceownik') as ProfileSystem) || 'UNP';
         setEditProfileSystem(savedSys);
         const savedProfile = localStorage.getItem(`biastal_pref_profile_name_${savedSys}`);
@@ -383,7 +496,7 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
           const first = STANDARD_CHANNELS.find(p => p.system === savedSys);
           setEditProfileName(first ? first.name : 'UNP 80');
         }
-      } else if (item.detectedType === 'DWUTEOWNIK') {
+      } else if (safeType === 'DWUTEOWNIK') {
         setEditProfileSystem('INP');
         const savedProfile = localStorage.getItem('biastal_pref_profile_name_INP');
         if (savedProfile && findStandardProfile(savedProfile)) {
@@ -395,18 +508,19 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
       }
     }
     
-    setEditH(item.h || 0);
-    setEditWidth(item.width || 0);
+    setEditH(Number(item.h) || 0);
+    setEditWidth(Number(item.width) || 0);
     
     // Length: BLACHA is stored in meters internally, but edited in mm (e.g. 2000 mm)
-    setEditLength(item.detectedType === 'BLACHA' ? Math.round((item.length || 0) * 1000) : (item.length || 0));
+    setEditLength(safeType === 'BLACHA' ? Math.round((Number(item.length) || 0) * 1000) : (Number(item.length) || 0));
     
-    setEditQuantity(item.quantity || 1);
+    setEditQuantity(Math.max(1, Number(item.quantity) || 1));
     setEditWebThickness(item.webThickness !== undefined && item.webThickness !== null ? item.webThickness : '');
     setEditFlangeThickness(item.flangeThickness !== undefined && item.flangeThickness !== null ? item.flangeThickness : '');
     
-    setEditPipeMode(item.pipeMode || 'pieces');
-    setEditPipeType(item.pipeType || 'zwykla');
+    setEditPipeMode(item.pipeMode === 'meters' ? 'meters' : 'pieces');
+    setEditPipeType(item.pipeType === 'wiertnicza' ? 'wiertnicza' : 'zwykla');
+    setEditRoundBarType(item.roundBarType === 'ciagniony' ? 'ciagniony' : item.roundBarType === 'zebrowany' ? 'zebrowany' : 'zwykly');
 
     setEditCustomName(item.customName || '');
     setEditCustomDimensions(item.customDimensions || '');
@@ -495,6 +609,7 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
           : undefined,
         pipeMode: editType === 'RURA' ? editPipeMode : undefined,
         pipeType: editType === 'RURA' ? editPipeType : undefined,
+        roundBarType: editType === 'PRET_OKRAGLY' ? editRoundBarType : undefined,
       };
     }));
 
@@ -562,12 +677,12 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
     if (t === 'BLACHA') return 'Blacha';
     if (t === 'CEOWNIK') return 'Ceownik';
     if (t === 'DWUTEOWNIK') return 'Dwuteownik';
-    if (t === 'PRET_OKRAGLY') return 'Pręt okrągły gładki';
+    if (t === 'PRET_OKRAGLY') return 'Pręt okrągły';
     if (t === 'PRET_KWADRATOWY') return 'Pręt kwadratowy';
-    if (t === 'PRET_PLASKI') return 'Pręt płaski / Płaskownik';
+    if (t === 'PRET_PLASKI') return 'Płaskownik';
     if (t === 'PROFIL_ZAMKNIETY') return 'Profil zamknięty';
     if (t === 'RURA_OKRAGLA') return 'Rura okrągła';
-    if (t === 'RURA') return 'Rura';
+    if (t === 'RURA') return 'Rura ∅90';
     if (t === 'KATOWNIK') return 'Kątownik';
     if (t === 'INNY') return 'Inne';
     return t;
@@ -610,7 +725,7 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
           />
 
           {imagePreview ? (
-            <div className="flex flex-col items-center gap-3 w-full" onClick={(e) => e.stopPropagation()}>
+            <div className="flex flex-col items-center gap-3 w-full">
               <div className="relative w-32 h-32 rounded-xl overflow-hidden border border-slate-200 bg-slate-100 flex items-center justify-center shadow-inner">
                 {imagePreview === 'HEIC_PREVIEW_PLACEHOLDER' ? (
                   <div className="flex flex-col items-center justify-center text-slate-500 font-semibold text-xs p-2 text-center">
@@ -630,7 +745,10 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
               {!loading && (
                 <button
                   type="button" 
-                  onClick={onButtonClick}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onButtonClick();
+                  }}
                   className="text-slate-600 text-xs font-medium flex items-center gap-1.5 hover:text-slate-900 cursor-pointer bg-slate-100 hover:bg-slate-200 px-3 py-1.5 rounded-lg transition-colors border border-slate-200"
                 >
                   <FileImage className="w-3.5 h-3.5 text-orange-500" /> Zmień plik zdjęcia
@@ -743,13 +861,17 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
                                         ? `Profil zamk. ${item.h}x${item.width}x${item.webThickness || 2} mm`
                                         : item.detectedType === 'KATOWNIK'
                                           ? `Kątownik L ${item.h}x${item.width}x${item.webThickness || 3} mm`
-                                          : (item.isStandard && item.standardProfileName ? item.standardProfileName : translateType(item.detectedType))}
+                                          : item.detectedType === 'RURA'
+                                            ? (item.pipeType === 'wiertnicza' ? 'Rura wiertnicza' : 'Rura zwykła')
+                                            : item.detectedType === 'PRET_OKRAGLY'
+                                              ? (item.roundBarType === 'ciagniony' ? 'Pręt okrągły ciągniony' : item.roundBarType === 'zebrowany' ? 'Pręt okrągły żebrowany' : 'Pręt okrągły zwykły')
+                                              : (item.isStandard && item.standardProfileName ? item.standardProfileName : translateType(item.detectedType))}
                               </span>
                             </span>
                             <span className="text-orange-600 font-mono font-bold shrink-0 text-sm">
                               {isLengthType
-                                ? `${item.length} m`
-                                : `${item.quantity} szt.`}
+                                ? `${item.length ?? 0} m`
+                                : `${item.quantity ?? 1} szt.`}
                             </span>
                           </div>
 
@@ -758,11 +880,17 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
                               <span>Opis: {item.customDimensions || 'Element nieliczony'}</span>
                             ) : item.detectedType === 'RURA' ? (
                               <>
-                                <span>Średnica: ∅ {item.h} mm</span>
+                                <span>Średnica: ∅ {item.h ?? 0} mm</span>
                                 <span>Typ: {item.pipeType === 'wiertnicza' ? 'Wiertnicza' : 'Zwykła'}</span>
                                 {item.pipeMode === 'meters' && (
-                                  <span>Długość: {item.length} m</span>
+                                  <span>Długość: {item.length ?? 0} m</span>
                                 )}
+                              </>
+                            ) : item.detectedType === 'PRET_OKRAGLY' ? (
+                              <>
+                                <span>Średnica: Ø {item.h ?? 0} mm</span>
+                                <span>Typ: {item.roundBarType === 'ciagniony' ? 'Ciągniony' : item.roundBarType === 'zebrowany' ? 'Żebrowany' : 'Zwykły'}</span>
+                                <span>Długość: {item.length ?? 0} m</span>
                               </>
                             ) : item.detectedType === 'RURA_OKRAGLA' ? (
                               <>
@@ -950,34 +1078,32 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
                   Typ elementu
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
-                  {(['BLACHA', 'CEOWNIK', 'DWUTEOWNIK', 'PRET_OKRAGLY', 'PRET_KWADRATOWY', 'PRET_PLASKI', 'RURA_OKRAGLA', 'PROFIL_ZAMKNIETY', 'RURA', 'KATOWNIK', 'INNY'] as ShapeType[]).map((type) => {
-                    const label = 
-                      type === 'BLACHA' ? 'Blacha' :
-                      type === 'CEOWNIK' ? 'Ceownik' :
-                      type === 'DWUTEOWNIK' ? 'Dwuteownik' :
-                      type === 'PRET_OKRAGLY' ? 'Pręt okrągły' :
-                      type === 'PRET_KWADRATOWY' ? 'Pręt kwadratowy' :
-                      type === 'PRET_PLASKI' ? 'Pręt płaski' :
-                      type === 'RURA_OKRAGLA' ? 'Rura okrągła' :
-                      type === 'RURA' ? 'Rura' :
-                      type === 'KATOWNIK' ? 'Kątownik' :
-                      type === 'INNY' ? 'Inne' :
-                      'Profil zamknięty';
-                    return (
-                      <button
-                        key={type}
-                        type="button"
-                        onClick={() => handleEditTypeChange(type)}
-                        className={`py-1.5 px-2 text-xs font-semibold rounded-lg border transition-all cursor-pointer ${
-                          editType === type
-                            ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
-                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    );
-                  })}
+                  {([
+                    { type: 'CEOWNIK', label: 'Ceownik' },
+                    { type: 'DWUTEOWNIK', label: 'Dwuteownik' },
+                    { type: 'KATOWNIK', label: 'Kątownik' },
+                    { type: 'BLACHA', label: 'Blacha' },
+                    { type: 'PROFIL_ZAMKNIETY', label: 'Profil zamknięty' },
+                    { type: 'PRET_PLASKI', label: 'Płaskownik' },
+                    { type: 'RURA_OKRAGLA', label: 'Rura okrągła' },
+                    { type: 'PRET_OKRAGLY', label: 'Pręt okrągły' },
+                    { type: 'PRET_KWADRATOWY', label: 'Pręt kwadratowy' },
+                    { type: 'RURA', label: 'Rura ∅90' },
+                    { type: 'INNY', label: 'Inne' },
+                  ] as { type: ShapeType; label: string }[]).map(({ type, label }) => (
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => handleEditTypeChange(type)}
+                      className={`py-1.5 px-2 text-xs font-semibold rounded-lg border transition-all cursor-pointer ${
+                        editType === type
+                          ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -1039,8 +1165,8 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
                 </div>
               )}
 
-              {/* Standard vs Custom toggle */}
-              {editType !== 'BLACHA' && editType !== 'INNY' && (
+              {/* Standard vs Custom toggle (only for CEOWNIK and DWUTEOWNIK) */}
+              {(editType === 'CEOWNIK' || editType === 'DWUTEOWNIK') && (
                 <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
                   <button
                     type="button"
@@ -1068,7 +1194,7 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
               )}
 
               {/* Standard Profiles selects */}
-              {editType !== 'BLACHA' && editType !== 'INNY' && editIsStandard && (
+              {(editType === 'CEOWNIK' || editType === 'DWUTEOWNIK') && editIsStandard && (
                 <div className="grid grid-cols-2 gap-4 bg-slate-50 p-3.5 rounded-xl border border-slate-150">
                   <div>
                     <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
@@ -1117,14 +1243,111 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
               )}
 
               {/* Dimensions Inputs */}
-              {editType !== 'INNY' && (
+              {editType === 'BLACHA' ? (
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-                      {editType === 'BLACHA' ? 'Grubość H (mm)' : 
-                       (editType === 'PRET_OKRAGLY' || editType === 'RURA' || editType === 'RURA_OKRAGLA') ? 'Średnica Ø (mm)' :
+                      Długość arkusza (mm)
+                    </label>
+                    <input
+                      type="number"
+                      step="1"
+                      value={editLength || ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(',', '.');
+                        setEditLength(raw === '' ? 0 : Number(raw));
+                      }}
+                      placeholder="np. 2000 lub 2500"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-800 focus:ring-1 focus:ring-orange-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                      Szerokość S (mm)
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={editWidth || ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(',', '.');
+                        setEditWidth(raw === '' ? 0 : Number(raw));
+                      }}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-800 focus:ring-1 focus:ring-orange-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                      Grubość H (mm)
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={editH || ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(',', '.');
+                        setEditH(raw === '' ? 0 : Number(raw));
+                      }}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-800 focus:ring-1 focus:ring-orange-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                      Ilość (szt.)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={editQuantity || ''}
+                      onChange={(e) => setEditQuantity(Math.max(1, Math.floor(Number(e.target.value))))}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-800 focus:ring-1 focus:ring-orange-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              ) : (editType === 'PROFIL_ZAMKNIETY' || editType === 'PRET_PLASKI') ? (
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                      {editType === 'PRET_PLASKI' ? 'Szerokość S (mm)' : 'Szerokość (mm)'}
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={editWidth || ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(',', '.');
+                        setEditWidth(raw === '' ? 0 : Number(raw));
+                      }}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-800 focus:ring-1 focus:ring-orange-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                      {editType === 'PRET_PLASKI' ? 'Grubość H (mm)' : 'Wysokość H (mm)'}
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={editH || ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(',', '.');
+                        setEditH(raw === '' ? 0 : Number(raw));
+                      }}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-800 focus:ring-1 focus:ring-orange-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              ) : editType !== 'INNY' && (
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                      {(editType === 'PRET_OKRAGLY' || editType === 'RURA' || editType === 'RURA_OKRAGLA') ? 'Średnica Ø (mm)' :
                        editType === 'PRET_KWADRATOWY' ? 'Bok kwadratu a (mm)' :
-                       editType === 'PRET_PLASKI' ? 'Grubość H (mm)' :
                        editType === 'KATOWNIK' ? 'Ramię H (mm)' :
                        'Wysokość H (mm)'}
                     </label>
@@ -1145,10 +1368,7 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
                   {editType !== 'PRET_OKRAGLY' && editType !== 'PRET_KWADRATOWY' && editType !== 'RURA' && editType !== 'RURA_OKRAGLA' && (
                     <div>
                       <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-                        {editType === 'BLACHA' ? 'Szerokość S (mm)' : 
-                         editType === 'PRET_PLASKI' ? 'Szerokość S (mm)' :
-                         editType === 'KATOWNIK' ? 'Ramię S (mm)' :
-                         'Szerokość półki S (mm)'}
+                        {editType === 'KATOWNIK' ? 'Ramię S (mm)' : 'Szerokość półki S (mm)'}
                       </label>
                       <input
                         type="number"
@@ -1214,6 +1434,50 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
                       }`}
                     >
                       2. Wiertnicza
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Round Bar Type Selection for Edit Modal */}
+              {editType === 'PRET_OKRAGLY' && (
+                <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                    Rodzaj pręta okrągłego
+                  </label>
+                  <div className="grid grid-cols-3 gap-2 bg-slate-200 p-0.5 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setEditRoundBarType('zwykly')}
+                      className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                        editRoundBarType === 'zwykly'
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-800'
+                      }`}
+                    >
+                      1. Zwykły
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditRoundBarType('ciagniony')}
+                      className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                        editRoundBarType === 'ciagniony'
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-800'
+                      }`}
+                    >
+                      2. Ciągniony
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditRoundBarType('zebrowany')}
+                      className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                        editRoundBarType === 'zebrowany'
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-800'
+                      }`}
+                    >
+                      3. Żebrowany
                     </button>
                   </div>
                 </div>
@@ -1291,21 +1555,22 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
               )}
 
               {/* Length & Quantity Inputs */}
+              {editType !== 'BLACHA' && (
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-                    {editType === 'BLACHA' ? 'Długość arkusza (mm)' : 'Długość (m)'}
+                    Długość (m)
                   </label>
                   <input
                     type="number"
-                    step={editType === 'BLACHA' ? '1' : 'any'}
+                    step="any"
                     disabled={editType === 'INNY' || (editType === 'RURA' && editPipeMode === 'pieces')}
                     value={(editType === 'INNY' || (editType === 'RURA' && editPipeMode === 'pieces')) ? '' : (editLength || '')}
                     onChange={(e) => {
                       const raw = e.target.value.replace(',', '.');
                       setEditLength(raw === '' ? 0 : Number(raw));
                     }}
-                    placeholder={(editType === 'INNY' || (editType === 'RURA' && editPipeMode === 'pieces')) ? 'Nie dotyczy' : (editType === 'BLACHA' ? 'np. 2000 lub 2500' : 'np. 6.0')}
+                    placeholder={(editType === 'INNY' || (editType === 'RURA' && editPipeMode === 'pieces')) ? 'Nie dotyczy' : 'np. 6.0'}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-800 focus:ring-1 focus:ring-orange-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
@@ -1325,6 +1590,7 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
                   />
                 </div>
               </div>
+              )}
 
               {/* Live Weight Info Section */}
               <div className="bg-slate-900 text-white rounded-xl p-4 flex items-center justify-between">
@@ -1365,10 +1631,12 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
                 disabled={
                   editType === 'INNY'
                     ? !editCustomName && !editCustomDimensions
-                    : !editH || 
-                      (editType !== 'PRET_OKRAGLY' && editType !== 'PRET_KWADRATOWY' && editType !== 'RURA' && editType !== 'RURA_OKRAGLA' && !editWidth) || 
-                      (editType !== 'RURA' && !editLength) || 
-                      !editQuantity
+                    : editType === 'RURA'
+                      ? !editH || (editPipeMode === 'pieces' ? !editQuantity : !editLength)
+                      : !editH || 
+                        (editType !== 'PRET_OKRAGLY' && editType !== 'PRET_KWADRATOWY' && editType !== 'RURA_OKRAGLA' && !editWidth) || 
+                        !editLength || 
+                        !editQuantity
                 }
                 className="px-4 py-2 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-xs font-bold cursor-pointer transition-colors"
               >

@@ -18,11 +18,15 @@ export function calculateWeight(params: {
   flangeThickness?: number; // mm
   manualWeight?: number; // optional manual weight override (e.g., for RURA)
 }): { unitWeight: number; totalWeight: number; webThickness: number; flangeThickness: number } {
-  const { type, isStandard, profileName, h, width, length, quantity, manualWeight } = params;
+  const { type, isStandard, profileName } = params;
+  const h = Number.isFinite(Number(params.h)) ? Number(params.h) : 0;
+  const width = Number.isFinite(Number(params.width)) ? Number(params.width) : 0;
+  const length = Number.isFinite(Number(params.length)) ? Number(params.length) : 0;
+  const quantity = Number.isFinite(Number(params.quantity)) ? Number(params.quantity) : 0;
   
   let unitWeight = 0;
-  let finalWebThickness = params.webThickness || 0;
-  let finalFlangeThickness = params.flangeThickness || 0;
+  let finalWebThickness = Number(params.webThickness) || 0;
+  let finalFlangeThickness = Number(params.flangeThickness) || 0;
 
   if (type === 'INNY') {
     return {

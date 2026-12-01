@@ -5,12 +5,19 @@ import {
   Info, 
 } from 'lucide-react';
 
-import { ShapeType, CalculationItem, MultiAnalysisResult, ProfileSystem } from './types';
+import { ShapeType, CalculationItem, MultiAnalysisResult, ProfileSystem, RoundBarType } from './types';
 import { STANDARD_CHANNELS, STANDARD_IBEAMS, findStandardProfile } from './data/profiles';
 import { calculateWeight } from './utils/calculator';
 import DrawingUploader from './components/DrawingUploader';
 import CalculationList from './components/CalculationList';
 import { exportToExcel, exportToPDF } from './utils/export';
+
+function generateItemId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `id_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export default function App() {
   // Shape selection
@@ -93,6 +100,9 @@ export default function App() {
   const [pipeMode, setPipeMode] = useState<'pieces' | 'meters'>('pieces');
   const [pipeType, setPipeType] = useState<'zwykla' | 'wiertnicza'>('zwykla');
   const [pipeManualWeight, setPipeManualWeight] = useState<number | ''>('');
+
+  // PRET_OKRAGLY specific state
+  const [roundBarType, setRoundBarType] = useState<RoundBarType>('zwykly');
 
   // Item list state
   const [calculationItems, setCalculationItems] = useState<CalculationItem[]>([]);
@@ -206,7 +216,8 @@ export default function App() {
     } else if (activeTab === 'BLACHA') {
       specName = `Blacha ${h}x${width}x${length} mm`;
     } else if (activeTab === 'PRET_OKRAGLY') {
-      specName = `Pręt okr. Ø${h}mm`;
+      const rTypeLabel = roundBarType === 'ciagniony' ? 'ciągniony' : roundBarType === 'zebrowany' ? 'żebrowany' : 'zwykły';
+      specName = `Pręt okr. Ø${h}mm (${rTypeLabel})`;
     } else if (activeTab === 'PRET_KWADRATOWY') {
       specName = `Pręt kw. ■${h}mm`;
     } else if (activeTab === 'PRET_PLASKI') {
@@ -232,7 +243,7 @@ export default function App() {
     const finalQuantity = (activeTab === 'PRET_OKRAGLY' || activeTab === 'PRET_KWADRATOWY' || activeTab === 'PRET_PLASKI' || activeTab === 'RURA_OKRAGLA') ? 1 : (activeTab === 'RURA' ? (pipeMode === 'pieces' ? quantity : 1) : quantity);
 
     const newItem: CalculationItem = {
-      id: crypto.randomUUID(),
+      id: generateItemId(),
       type: activeTab,
       isStandard,
       profileSystem: isStandard ? profileSystem : undefined,
@@ -249,6 +260,7 @@ export default function App() {
       calculatedWeightTotal: (activeTab === 'RURA' || activeTab === 'INNY') ? 0 : currentCalc.totalWeight,
       pipeMode: activeTab === 'RURA' ? pipeMode : undefined,
       pipeType: activeTab === 'RURA' ? pipeType : undefined,
+      roundBarType: activeTab === 'PRET_OKRAGLY' ? roundBarType : undefined,
       notes: activeTab === 'INNY'
         ? (customDimensions ? `Wymiary: ${customDimensions}` : 'Pozycja nieliczona')
         : activeTab === 'BLACHA' 
@@ -287,13 +299,14 @@ export default function App() {
   // Helper translations
   const typeLabel = (t: ShapeType) => {
     if (t === 'BLACHA') return 'Blacha';
-    if (t === 'CEOWNIK') return 'Ceownik g/w';
+    if (t === 'CEOWNIK') return 'Ceownik';
     if (t === 'DWUTEOWNIK') return 'Dwuteownik';
-    if (t === 'PRET_OKRAGLY') return 'Pręt okrągły gładki';
+    if (t === 'PRET_OKRAGLY') return 'Pręt okrągły';
     if (t === 'PRET_KWADRATOWY') return 'Pręt kwadratowy';
-    if (t === 'PRET_PLASKI') return 'Pręt płaski / Płaskownik';
+    if (t === 'PRET_PLASKI') return 'Płaskownik';
+    if (t === 'RURA_OKRAGLA') return 'Rura okrągła';
     if (t === 'PROFIL_ZAMKNIETY') return 'Profil zamknięty';
-    if (t === 'RURA') return 'Rura';
+    if (t === 'RURA') return 'Rura ∅90';
     if (t === 'KATOWNIK') return 'Kątownik';
     if (t === 'INNY') return 'Inne';
     return t;
@@ -341,6 +354,13 @@ export default function App() {
         flangeThickness: matchedFlangeThick
       });
 
+      const finalRoundBarType: RoundBarType = aiItem.roundBarType === 'ciagniony'
+        ? 'ciagniony'
+        : aiItem.roundBarType === 'zebrowany'
+          ? 'zebrowany'
+          : 'zwykly';
+      const roundBarLabel = finalRoundBarType === 'ciagniony' ? 'ciągniony' : finalRoundBarType === 'zebrowany' ? 'żebrowany' : 'zwykły';
+
       const specName = aiItem.detectedType === 'INNY'
         ? (aiItem.customName || 'Inny element')
         : aiItem.isStandard && finalProfileName
@@ -352,7 +372,7 @@ export default function App() {
               : aiItem.detectedType === 'RURA'
                 ? `Rura ∅${finalH} (${aiItem.pipeType === 'wiertnicza' ? 'wiertnicza' : 'zwykła'})`
                 : aiItem.detectedType === 'PRET_OKRAGLY'
-                  ? `Pręt okr. Ø${finalH}mm`
+                  ? `Pręt okr. Ø${finalH}mm (${roundBarLabel})`
                   : aiItem.detectedType === 'PRET_KWADRATOWY'
                     ? `Pręt kw. ■${finalH}mm`
                     : aiItem.detectedType === 'PRET_PLASKI'
@@ -372,7 +392,7 @@ export default function App() {
             : `${specName} - dł. ${lengthInMeters}m`;
 
       return {
-        id: crypto.randomUUID(),
+        id: generateItemId(),
         type: aiItem.detectedType,
         isStandard: aiItem.isStandard,
         profileSystem: aiItem.isStandard && finalProfileName ? findStandardProfile(finalProfileName)?.system : undefined,
@@ -389,6 +409,7 @@ export default function App() {
         calculatedWeightTotal: aiItem.detectedType === 'INNY' ? 0 : calc.totalWeight,
         pipeMode: aiItem.detectedType === 'RURA' ? (aiItem.pipeMode || 'pieces') : undefined,
         pipeType: aiItem.detectedType === 'RURA' ? (aiItem.pipeType || 'zwykla') : undefined,
+        roundBarType: aiItem.detectedType === 'PRET_OKRAGLY' ? finalRoundBarType : undefined,
         notes: notes + (aiItem.rawQuantityList ? (aiItem.detectedType === 'BLACHA' ? ` (suma sztuk: ${aiItem.rawQuantityList})` : aiItem.detectedType === 'RURA' ? (aiItem.pipeMode === 'pieces' ? ` (suma sztuk: ${aiItem.rawQuantityList})` : ` (suma dł: ${aiItem.rawQuantityList} m)`) : ` (suma dł: ${aiItem.rawQuantityList} m)`) : '')
       };
     });
@@ -409,6 +430,9 @@ export default function App() {
         }
       }
       if (lastItem.quantity) setQuantity(lastItem.quantity);
+      if (lastItem.detectedType === 'PRET_OKRAGLY' && lastItem.roundBarType) {
+        setRoundBarType(lastItem.roundBarType);
+      }
       if (lastItem.isStandard && lastItem.standardProfileName && (lastItem.detectedType === 'CEOWNIK' || lastItem.detectedType === 'DWUTEOWNIK')) {
         setIsStandard(true);
         const mappedName = mapProfileToPreferredSystem(lastItem.detectedType, lastItem.standardProfileName, lastItem.h || 0);
@@ -507,22 +531,6 @@ export default function App() {
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               <button
                 onClick={() => {
-                  setActiveTab('BLACHA');
-                }}
-                className={`flex items-center justify-between p-2.5 rounded-lg transition-all cursor-pointer ${
-                  activeTab === 'BLACHA'
-                    ? 'bg-slate-900 text-white border-l-4 border-orange-500 font-semibold shadow-md'
-                    : 'hover:bg-slate-100 text-slate-600 font-medium bg-slate-50 border border-slate-200'
-                }`}
-              >
-                <span className="text-xs truncate">Blacha Stalowa</span>
-                <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
-                  activeTab === 'BLACHA' ? 'bg-slate-700 text-slate-300' : 'bg-slate-200 text-slate-500'
-                }`}>PLT</span>
-              </button>
-
-              <button
-                onClick={() => {
                   setActiveTab('CEOWNIK');
                 }}
                 className={`flex items-center justify-between p-2.5 rounded-lg transition-all cursor-pointer ${
@@ -531,7 +539,7 @@ export default function App() {
                     : 'hover:bg-slate-100 text-slate-600 font-medium bg-slate-50 border border-slate-200'
                 }`}
               >
-                <span className="text-xs truncate">Ceownik g/w</span>
+                <span className="text-xs truncate">Ceownik</span>
                 <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
                   activeTab === 'CEOWNIK' ? 'bg-slate-700 text-slate-300' : 'bg-slate-200 text-slate-500'
                 }`}>UPN</span>
@@ -551,6 +559,90 @@ export default function App() {
                 <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
                   activeTab === 'DWUTEOWNIK' ? 'bg-slate-700 text-slate-300' : 'bg-slate-200 text-slate-500'
                 }`}>HEA/HEB</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setActiveTab('KATOWNIK');
+                  setIsStandard(false);
+                }}
+                className={`flex items-center justify-between p-2.5 rounded-lg transition-all cursor-pointer ${
+                  activeTab === 'KATOWNIK'
+                    ? 'bg-slate-900 text-white border-l-4 border-orange-500 font-semibold shadow-md'
+                    : 'hover:bg-slate-100 text-slate-600 font-medium bg-slate-50 border border-slate-200'
+                }`}
+              >
+                <span className="text-xs truncate">Kątownik</span>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
+                  activeTab === 'KATOWNIK' ? 'bg-slate-700 text-slate-300' : 'bg-slate-200 text-slate-500'
+                }`}>L</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setActiveTab('BLACHA');
+                }}
+                className={`flex items-center justify-between p-2.5 rounded-lg transition-all cursor-pointer ${
+                  activeTab === 'BLACHA'
+                    ? 'bg-slate-900 text-white border-l-4 border-orange-500 font-semibold shadow-md'
+                    : 'hover:bg-slate-100 text-slate-600 font-medium bg-slate-50 border border-slate-200'
+                }`}
+              >
+                <span className="text-xs truncate">Blacha</span>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
+                  activeTab === 'BLACHA' ? 'bg-slate-700 text-slate-300' : 'bg-slate-200 text-slate-500'
+                }`}>PLT</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setActiveTab('PROFIL_ZAMKNIETY');
+                  setIsStandard(false);
+                }}
+                className={`flex items-center justify-between p-2.5 rounded-lg transition-all cursor-pointer ${
+                  activeTab === 'PROFIL_ZAMKNIETY'
+                    ? 'bg-slate-900 text-white border-l-4 border-orange-500 font-semibold shadow-md'
+                    : 'hover:bg-slate-100 text-slate-600 font-medium bg-slate-50 border border-slate-200'
+                }`}
+              >
+                <span className="text-xs truncate">Profil zamknięty</span>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
+                  activeTab === 'PROFIL_ZAMKNIETY' ? 'bg-slate-700 text-slate-300' : 'bg-slate-200 text-slate-500'
+                }`}>BOX</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setActiveTab('PRET_PLASKI');
+                  setIsStandard(false);
+                }}
+                className={`flex items-center justify-between p-2.5 rounded-lg transition-all cursor-pointer ${
+                  activeTab === 'PRET_PLASKI'
+                    ? 'bg-slate-900 text-white border-l-4 border-orange-500 font-semibold shadow-md'
+                    : 'hover:bg-slate-100 text-slate-600 font-medium bg-slate-50 border border-slate-200'
+                }`}
+              >
+                <span className="text-xs truncate">Płaskownik</span>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
+                  activeTab === 'PRET_PLASKI' ? 'bg-slate-700 text-slate-300' : 'bg-slate-200 text-slate-500'
+                }`}>PL</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setActiveTab('RURA_OKRAGLA');
+                  setIsStandard(false);
+                }}
+                className={`flex items-center justify-between p-2.5 rounded-lg transition-all cursor-pointer ${
+                  activeTab === 'RURA_OKRAGLA'
+                    ? 'bg-slate-900 text-white border-l-4 border-orange-500 font-semibold shadow-md'
+                    : 'hover:bg-slate-100 text-slate-600 font-medium bg-slate-50 border border-slate-200'
+                }`}
+              >
+                <span className="text-xs truncate">Rura okrągła</span>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
+                  activeTab === 'RURA_OKRAGLA' ? 'bg-slate-700 text-slate-300' : 'bg-slate-200 text-slate-500'
+                }`}>RO</span>
               </button>
 
               <button
@@ -589,40 +681,6 @@ export default function App() {
 
               <button
                 onClick={() => {
-                  setActiveTab('PRET_PLASKI');
-                  setIsStandard(false);
-                }}
-                className={`flex items-center justify-between p-2.5 rounded-lg transition-all cursor-pointer ${
-                  activeTab === 'PRET_PLASKI'
-                    ? 'bg-slate-900 text-white border-l-4 border-orange-500 font-semibold shadow-md'
-                    : 'hover:bg-slate-100 text-slate-600 font-medium bg-slate-50 border border-slate-200'
-                }`}
-              >
-                <span className="text-xs truncate">Pręt płaski</span>
-                <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
-                  activeTab === 'PRET_PLASKI' ? 'bg-slate-700 text-slate-300' : 'bg-slate-200 text-slate-500'
-                }`}>PL</span>
-              </button>
-
-              <button
-                onClick={() => {
-                  setActiveTab('PROFIL_ZAMKNIETY');
-                  setIsStandard(false);
-                }}
-                className={`flex items-center justify-between p-2.5 rounded-lg transition-all cursor-pointer ${
-                  activeTab === 'PROFIL_ZAMKNIETY'
-                    ? 'bg-slate-900 text-white border-l-4 border-orange-500 font-semibold shadow-md'
-                    : 'hover:bg-slate-100 text-slate-600 font-medium bg-slate-50 border border-slate-200'
-                }`}
-              >
-                <span className="text-xs truncate">Profil zamknięty</span>
-                <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
-                  activeTab === 'PROFIL_ZAMKNIETY' ? 'bg-slate-700 text-slate-300' : 'bg-slate-200 text-slate-500'
-                }`}>BOX</span>
-              </button>
-
-              <button
-                onClick={() => {
                   setActiveTab('RURA');
                   setIsStandard(false);
                 }}
@@ -632,44 +690,10 @@ export default function App() {
                     : 'hover:bg-slate-100 text-slate-600 font-medium bg-slate-50 border border-slate-200'
                 }`}
               >
-                <span className="text-xs truncate">Rura</span>
+                <span className="text-xs truncate">Rura ∅90</span>
                 <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
                   activeTab === 'RURA' ? 'bg-slate-700 text-slate-300' : 'bg-slate-200 text-slate-500'
                 }`}>R fi</span>
-              </button>
-
-              <button
-                onClick={() => {
-                  setActiveTab('RURA_OKRAGLA');
-                  setIsStandard(false);
-                }}
-                className={`flex items-center justify-between p-2.5 rounded-lg transition-all cursor-pointer ${
-                  activeTab === 'RURA_OKRAGLA'
-                    ? 'bg-slate-900 text-white border-l-4 border-orange-500 font-semibold shadow-md'
-                    : 'hover:bg-slate-100 text-slate-600 font-medium bg-slate-50 border border-slate-200'
-                }`}
-              >
-                <span className="text-xs truncate">Rura okrągła</span>
-                <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
-                  activeTab === 'RURA_OKRAGLA' ? 'bg-slate-700 text-slate-300' : 'bg-slate-200 text-slate-500'
-                }`}>RO</span>
-              </button>
-
-              <button
-                onClick={() => {
-                  setActiveTab('KATOWNIK');
-                  setIsStandard(false);
-                }}
-                className={`flex items-center justify-between p-2.5 rounded-lg transition-all cursor-pointer ${
-                  activeTab === 'KATOWNIK'
-                    ? 'bg-slate-900 text-white border-l-4 border-orange-500 font-semibold shadow-md'
-                    : 'hover:bg-slate-100 text-slate-600 font-medium bg-slate-50 border border-slate-200'
-                }`}
-              >
-                <span className="text-xs truncate">Kątownik (L)</span>
-                <span className={`text-[10px] px-1.5 py-0.5 rounded font-mono ${
-                  activeTab === 'KATOWNIK' ? 'bg-slate-700 text-slate-300' : 'bg-slate-200 text-slate-500'
-                }`}>L</span>
               </button>
 
               <button
@@ -920,42 +944,30 @@ export default function App() {
                     </div>
                   )}
 
-                  <div className="grid grid-cols-2 gap-4">
-                    
-                    {/* INPUT: HEIGHT / THICKNESS H */}
-                    <div className="space-y-2">
-                      <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                        {activeTab === 'BLACHA' ? 'Wymiar H - Grubość (mm)' : 
-                         (activeTab === 'PRET_OKRAGLY' || activeTab === 'RURA' || activeTab === 'RURA_OKRAGLA') ? 'Średnica Ø (mm)' :
-                         activeTab === 'PRET_KWADRATOWY' ? 'Bok kwadratu a (mm)' :
-                         activeTab === 'PRET_PLASKI' ? 'Wymiar H - Grubość (mm)' :
-                         'Wymiar H - Wysokość (mm)'}
-                      </label>
-                      <input
-                        type="number"
-                        step="any"
-                        value={h || ''}
-                        onChange={(e) => {
-                          const raw = e.target.value.replace(',', '.');
-                          setH(raw === '' ? 0 : Number(raw));
-                        }}
-                        disabled={isStandard && (activeTab === 'CEOWNIK' || activeTab === 'DWUTEOWNIK')}
-                        placeholder={activeTab === 'RURA_OKRAGLA' ? "np. 60.3 lub 60,3" : "Wprowadź H..."}
-                        className={`w-full px-4 py-3 bg-slate-50 border rounded-lg text-lg font-semibold focus:ring-2 focus:ring-orange-500 focus:outline-none transition-all ${
-                          isStandard && (activeTab === 'CEOWNIK' || activeTab === 'DWUTEOWNIK') 
-                            ? 'border-slate-200 text-slate-400 bg-slate-100 cursor-not-allowed' 
-                            : 'border-slate-200 text-slate-800 hover:border-slate-300'
-                        }`}
-                      />
-                    </div>
-
-                    {/* INPUT: WIDTH */}
-                    {activeTab !== 'PRET_OKRAGLY' && activeTab !== 'PRET_KWADRATOWY' && activeTab !== 'RURA' && activeTab !== 'RURA_OKRAGLA' && (
+                  {activeTab === 'BLACHA' ? (
+                    <div className="grid grid-cols-2 gap-4">
+                      {/* 1. DŁUGOŚĆ */}
                       <div className="space-y-2">
                         <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                          {activeTab === 'BLACHA' ? 'Szerokość (mm)' : 
-                           activeTab === 'PRET_PLASKI' ? 'Szerokość S (mm)' :
-                           'S - Szerokość półki (mm)'}
+                          Długość arkusza (mm)
+                        </label>
+                        <input
+                          type="number"
+                          step="1"
+                          value={length || ''}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(',', '.');
+                            setLength(raw === '' ? 0 : Number(raw));
+                          }}
+                          placeholder="np. 2000 lub 2500"
+                          className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-lg text-lg font-semibold focus:ring-2 focus:ring-orange-500 focus:outline-none transition-all text-slate-800 hover:border-slate-300"
+                        />
+                      </div>
+
+                      {/* 2. SZEROKOŚĆ */}
+                      <div className="space-y-2">
+                        <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                          Szerokość (mm)
                         </label>
                         <input
                           type="number"
@@ -965,8 +977,103 @@ export default function App() {
                             const raw = e.target.value.replace(',', '.');
                             setWidth(raw === '' ? 0 : Number(raw));
                           }}
-                          disabled={isStandard && (activeTab === 'CEOWNIK' || activeTab === 'DWUTEOWNIK')}
                           placeholder="Wprowadź szerokość..."
+                          className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-lg text-lg font-semibold focus:ring-2 focus:ring-orange-500 focus:outline-none transition-all text-slate-800 hover:border-slate-300"
+                        />
+                      </div>
+
+                      {/* 3. GRUBOŚĆ */}
+                      <div className="space-y-2">
+                        <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                          Wymiar H - Grubość (mm)
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          value={h || ''}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(',', '.');
+                            setH(raw === '' ? 0 : Number(raw));
+                          }}
+                          placeholder="Wprowadź grubość..."
+                          className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-lg text-lg font-semibold focus:ring-2 focus:ring-orange-500 focus:outline-none transition-all text-slate-800 hover:border-slate-300"
+                        />
+                      </div>
+
+                      {/* 4. SZTUKI */}
+                      <div className="space-y-2">
+                        <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                          Ilość sztuk
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={quantity || ''}
+                          onChange={(e) => setQuantity(Math.max(1, Math.floor(Number(e.target.value))))}
+                          placeholder="1"
+                          className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-lg text-lg font-semibold focus:ring-2 focus:ring-orange-500 focus:outline-none transition-all text-slate-800 hover:border-slate-300"
+                        />
+                      </div>
+                    </div>
+                  ) : (activeTab === 'PROFIL_ZAMKNIETY' || activeTab === 'PRET_PLASKI') ? (
+                    <div className="grid grid-cols-2 gap-4">
+                      {/* 1. SZEROKOŚĆ */}
+                      <div className="space-y-2">
+                        <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                          {activeTab === 'PRET_PLASKI' ? 'Szerokość S (mm)' : 'Szerokość (mm)'}
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          value={width || ''}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(',', '.');
+                            setWidth(raw === '' ? 0 : Number(raw));
+                          }}
+                          placeholder="Wprowadź szerokość..."
+                          className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-lg text-lg font-semibold focus:ring-2 focus:ring-orange-500 focus:outline-none transition-all text-slate-800 hover:border-slate-300"
+                        />
+                      </div>
+
+                      {/* 2. WYSOKOŚĆ / GRUBOŚĆ */}
+                      <div className="space-y-2">
+                        <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                          {activeTab === 'PRET_PLASKI' ? 'Wymiar H - Grubość (mm)' : 'Wymiar H - Wysokość (mm)'}
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          value={h || ''}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(',', '.');
+                            setH(raw === '' ? 0 : Number(raw));
+                          }}
+                          placeholder={activeTab === 'PRET_PLASKI' ? 'Wprowadź grubość...' : 'Wprowadź H...'}
+                          className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-lg text-lg font-semibold focus:ring-2 focus:ring-orange-500 focus:outline-none transition-all text-slate-800 hover:border-slate-300"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-4">
+                      
+                      {/* INPUT: HEIGHT / THICKNESS H */}
+                      <div className="space-y-2">
+                        <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                          {(activeTab === 'PRET_OKRAGLY' || activeTab === 'RURA' || activeTab === 'RURA_OKRAGLA') ? 'Średnica Ø (mm)' :
+                           activeTab === 'PRET_KWADRATOWY' ? 'Bok kwadratu a (mm)' :
+                           'Wymiar H - Wysokość (mm)'}
+                        </label>
+                        <input
+                          type="number"
+                          step="any"
+                          value={h || ''}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(',', '.');
+                            setH(raw === '' ? 0 : Number(raw));
+                          }}
+                          disabled={isStandard && (activeTab === 'CEOWNIK' || activeTab === 'DWUTEOWNIK')}
+                          placeholder={activeTab === 'RURA_OKRAGLA' ? "np. 60.3 lub 60,3" : "Wprowadź H..."}
                           className={`w-full px-4 py-3 bg-slate-50 border rounded-lg text-lg font-semibold focus:ring-2 focus:ring-orange-500 focus:outline-none transition-all ${
                             isStandard && (activeTab === 'CEOWNIK' || activeTab === 'DWUTEOWNIK') 
                               ? 'border-slate-200 text-slate-400 bg-slate-100 cursor-not-allowed' 
@@ -974,8 +1081,33 @@ export default function App() {
                           }`}
                         />
                       </div>
-                    )}
-                  </div>
+
+                      {/* INPUT: WIDTH */}
+                      {activeTab !== 'PRET_OKRAGLY' && activeTab !== 'PRET_KWADRATOWY' && activeTab !== 'RURA' && activeTab !== 'RURA_OKRAGLA' && (
+                        <div className="space-y-2">
+                          <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                            S - Szerokość półki (mm)
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            value={width || ''}
+                            onChange={(e) => {
+                              const raw = e.target.value.replace(',', '.');
+                              setWidth(raw === '' ? 0 : Number(raw));
+                            }}
+                            disabled={isStandard && (activeTab === 'CEOWNIK' || activeTab === 'DWUTEOWNIK')}
+                            placeholder="Wprowadź szerokość..."
+                            className={`w-full px-4 py-3 bg-slate-50 border rounded-lg text-lg font-semibold focus:ring-2 focus:ring-orange-500 focus:outline-none transition-all ${
+                              isStandard && (activeTab === 'CEOWNIK' || activeTab === 'DWUTEOWNIK') 
+                                ? 'border-slate-200 text-slate-400 bg-slate-100 cursor-not-allowed' 
+                                : 'border-slate-200 text-slate-800 hover:border-slate-300'
+                            }`}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* WALL THICKNESS FOR CLOSED PROFILES & RURA OKRĄGŁA */}
                   {(activeTab === 'PROFIL_ZAMKNIETY' || activeTab === 'KATOWNIK' || activeTab === 'RURA_OKRAGLA') && (
@@ -1027,6 +1159,50 @@ export default function App() {
                           }`}
                         >
                           2. Wiertnicza
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Rodzaj pręta okrągłego selection */}
+                  {activeTab === 'PRET_OKRAGLY' && (
+                    <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
+                      <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                        Rodzaj pręta okrągłego
+                      </label>
+                      <div className="grid grid-cols-3 gap-2 bg-slate-200 p-0.5 rounded-lg">
+                        <button
+                          type="button"
+                          onClick={() => setRoundBarType('zwykly')}
+                          className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                            roundBarType === 'zwykly'
+                              ? 'bg-white text-slate-900 shadow-sm'
+                              : 'text-slate-600 hover:text-slate-800'
+                          }`}
+                        >
+                          1. Zwykły
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRoundBarType('ciagniony')}
+                          className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                            roundBarType === 'ciagniony'
+                              ? 'bg-white text-slate-900 shadow-sm'
+                              : 'text-slate-600 hover:text-slate-800'
+                          }`}
+                        >
+                          2. Ciągniony
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRoundBarType('zebrowany')}
+                          className={`py-2 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                            roundBarType === 'zebrowany'
+                              ? 'bg-white text-slate-900 shadow-sm'
+                              : 'text-slate-600 hover:text-slate-800'
+                          }`}
+                        >
+                          3. Żebrowany
                         </button>
                       </div>
                     </div>
@@ -1107,8 +1283,8 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* Standard inputs for non-RURA shapes */}
-                  {activeTab !== 'RURA' && (
+                  {/* Standard inputs for non-RURA and non-BLACHA shapes */}
+                  {activeTab !== 'RURA' && activeTab !== 'BLACHA' && (
                     <div className="grid grid-cols-2 gap-4">
                       
                       {/* INPUT: LENGTH */}

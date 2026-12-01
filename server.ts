@@ -48,14 +48,13 @@ async function startServer() {
         let inputBuffer = Buffer.from(image, "base64");
         
         // Fast direct sharp optimization:
-        // Sharp natively supports HEIF/HEIC, JPEG, PNG, WebP via libvips C++ (80-200ms)
-        // Auto-orient using EXIF, resize to max 1800px, compress to 88% JPEG
+        // Keep high resolution (2400px, quality 90) so small handwritten digits (11 vs 1, 17 vs 1, 9 vs 3/8, ø90) stay sharp
         let optimizedBuffer: Buffer;
         try {
           optimizedBuffer = await sharp(inputBuffer)
             .rotate()
-            .resize(1400, 1400, { fit: "inside", withoutEnlargement: true })
-            .jpeg({ quality: 82 })
+            .resize(2400, 2400, { fit: "inside", withoutEnlargement: true })
+            .jpeg({ quality: 90 })
             .toBuffer();
         } catch (sharpDirectErr: any) {
           // If direct sharp fails and it's HEIC, try heicConvert with a strict 4-second timeout
@@ -63,14 +62,14 @@ async function startServer() {
           if (isHeic) {
             console.warn("Direct sharp failed for HEIC, attempting guarded fallback with 4s timeout...");
             const converted = await Promise.race([
-              heicConvert({ buffer: inputBuffer, format: "JPEG", quality: 0.85 }),
+              heicConvert({ buffer: inputBuffer, format: "JPEG", quality: 0.9 }),
               new Promise((_, reject) => setTimeout(() => reject(new Error("HEIC convert timed out")), 4000))
             ]) as ArrayBuffer;
             inputBuffer = Buffer.from(converted);
             optimizedBuffer = await sharp(inputBuffer)
               .rotate()
-              .resize(1400, 1400, { fit: "inside", withoutEnlargement: true })
-              .jpeg({ quality: 84 })
+              .resize(2400, 2400, { fit: "inside", withoutEnlargement: true })
+              .jpeg({ quality: 90 })
               .toBuffer();
           } else {
             throw sharpDirectErr;
@@ -124,10 +123,11 @@ Odczytaj każdą widoczną linię elementów stalowych (od góry do dołu) i zwr
      * detectedType = "PROFIL_ZAMKNIETY", isStandard = false, standardProfileName = null.
 
 3. PŁASKOWNIK / PRĘT PŁASKI (detectedType: "PRET_PLASKI"):
-   - Zapisywany WYŁĄCZNIE jako DWA wymiary przekroju poprzecznego (szerokość x grubość), np. "60x12", "80x10", "40x5", "50x8", "100x8", "PL 60x12 - 6,12", "płaskownik 60x12".
+   - Zapisywany WYŁĄCZNIE jako DWA wymiary przekroju poprzecznego BEZ symbolu średnicy ani litery R (szerokość x grubość), np. "60x12", "80x10", "40x5", "50x8", "100x8", "PL 60x12 - 6,12", "płaskownik 60x12".
    - ⚠️ Płaskownik ma TYLKO DWA wymiary przekroju. Grubość płaskownika jest wyraźnie mniejsza od szerokości (np. 5, 6, 8, 10, 12, 15, 20 mm).
-   - ⚠️ Jeśli linia zawiera 3 wymiary (np. "80x80x5" lub "60x40x3") lub ściankę -> TO JEST PROFIL ZAMKNIĘTY (PROFIL_ZAMKNIETY), A NIE PŁASKOWNIK!
-   - Liczby po myślniku to poszczególne odcinki w metrach (np. "- 6, 12" -> 6m + 12m = 18m). Zsumuj je w polu length (np. 18.0), quantity = 1.
+   - ⚠️ NIGDY nie rozpoznawaj jako PŁASKOWNIK pozycji zawierającej literę "R", "RO", słowo "rura" lub symbol średnicy "∅", "ø", "Ø", "fi" (np. "R ∅ 38x8", "R ø 38x8", "∅38x8", "RO 60,3x3,2") — TO JEST ZAWSZE RURA OKRĄGŁA ("RURA_OKRAGLA")!
+   - ⚠️ Jeśli linia zawiera 3 wymiary (np. "80x80x5" lub "60x40x3") lub ściankę -> TO JEST PROFIL ZAMKNIETY (PROFIL_ZAMKNIETY), A NIE PŁASKOWNIK!
+   - Liczby po myślniku to poszczególne odcinki w metrach (np. "- 6,12" -> 6m + 12m = 18m). Zsumuj je w polu length (np. 18.0), quantity = 1.
    - Zwróć: detectedType = "PRET_PLASKI", width = 60, h = 12, length = 18.0, quantity = 1, isStandard = false, standardProfileName = null.
 
 4. PROFILE STANDARDOWE - TYLKO UNP I INP!
@@ -142,14 +142,27 @@ Odczytaj każdą widoczną linię elementów stalowych (od góry do dołu) i zwr
      - ZAWSZE zapisz standardProfileName jako "INP [rozmiar]", np. "INP 120", "INP 140", "INP 160", "INP 180", "INP 200".
      - isStandard = true. Liczby po myślniku to odcinki w metrach (np. "12" -> length = 12.0 m), quantity = 1.
 
-5. RURA OKRĄGŁA ZE ŚCIANKĄ (detectedType: "RURA_OKRAGLA") oraz RURA (detectedType: "RURA"):
-   - Rura ze ścianką (RURA_OKRAGLA): "Ø60,3x3", "fi 60,3x3,2", "RO 48,3x2,6 - 6,12".
-     Wymiary średnicy i ścianki często mają ułamki dziesiętne z przecinkiem (np. 60,3 to 60.3; 3,2 to 3.2).
-     Zwróć: h = średnica (60.3), width = średnica (60.3), webThickness = ścianka (3.2), length = zsumowane odcinki w metrach (18.0), quantity = 1.
-   - Rura zwykła / wiertnicza w sztukach (RURA): "rura wiertnicza fi 60 - 10 szt." -> detectedType: "RURA", pipeType: "wiertnicza", pipeMode: "pieces", quantity: 10, h = 60.
+5. RURA OKRĄGŁA ZE ŚCIANKĄ (detectedType: "RURA_OKRAGLA") oraz RURA ∅90 ZWYKŁA / WIERTNICZA (detectedType: "RURA"):
+   - Rura okrągła ze ścianką (RURA_OKRAGLA):
+     * Zapisywana w zeszycie jako: "R ∅ 38x8", "R ø 38x8", "R fi 38x8", "R 38x8", "∅38x8", "Ø60,3x3", "fi 60,3x3,2", "RO 48,3x2,6 - 6,12", "rura okr. 38x8".
+     * ⚠️ KRYTYCZNE: Jeśli przed dwoma wymiarami (np. "38x8") występuje "R", "R ∅", "R ø", "RO", "∅", "Ø", "fi" lub "rura" — TO JEST ZAWSZE "RURA_OKRAGLA" (NIGDY "PRET_PLASKI" ani "RURA")!
+     * Pierwsza liczba to średnica zewnętrzna (np. 38 lub 60.3), druga po "x" to grubość ścianki (np. 8 lub 3.2). Wymiary mogą mieć przecinek dziesiętny (np. 60,3 to 60.3; 3,2 to 3.2).
+     * Zwróć: h = średnica (np. 38), width = średnica (np. 38), webThickness = ścianka (np. 8), length = zsumowane odcinki w metrach (np. 6 lub 18.0), quantity = 1.
+   - Rura ∅90 zwykła / wiertnicza (detectedType: "RURA"):
+     * Ma TYLKO JEDNĄ średnicę (BEZ ścianki po "x") oraz rodzaj (zwykła/wiertnicza), np.: "rura wiertnicza fi 60 - 10", "90 zwykła - 11", "ø90 zwykła - 5", "Ø90 wiertnicza - 17", "90 wiertnicza", "rura 90 zw - 4" (nawet BEZ słowa "rura"!) -> ZAWSZE detectedType: "RURA"!
+     * pipeType: "wiertnicza" (gdy wiertnicza/wiert) lub "zwykla" (gdy zwykła/zw).
+     * ⚠️ KRYTYCZNE OSTRZEŻENIE PRZED BŁĘDEM ODCZYTU "890": Odręczny symbol średnicy "ø" lub "Ø" (przekreślone kółko) pisany tuż przed liczbą (np. "ø90", "Ø90", "ø60", "ø110") NIE JEST CYFRĄ "8"! Nigdy nie doklejaj cyfry 8 na początku średnicy — "ø90" to średnica h = 90 (a NIE 890)!
+     * Dla RURA w sztukach (pipeMode: "pieces"): ZAWSZE ustaw length: 0 (NIGDY null!), quantity = zsumowana liczba sztuk, isStandard: false, standardProfileName: null.
+     * Dla RURA w metrach (pipeMode: "meters"): ZAWSZE ustaw quantity: 1, length = suma metrów, isStandard: false, standardProfileName: null.
 
-6. PRĘT OKRĄGŁY GŁADKI (detectedType: "PRET_OKRAGLY") i PRĘT KWADRATOWY (detectedType: "PRET_KWADRATOWY"):
-   - Pręt okrągły: "fi 16 - 3,3,6" lub "Ø 20 - 6,12" -> h = 16, width = 16, length = 12m, quantity = 1.
+6. PRĘT OKRĄGŁY (detectedType: "PRET_OKRAGLY") i PRĘT KWADRATOWY (detectedType: "PRET_KWADRATOWY"):
+   - Pręt okrągły występuje w 3 rodzajach (pole roundBarType):
+     * "zwykly" — zapisy: "∅30 zwy", "∅30 zwykły", "∅30 zw.", "fi 30 zwykły", "pręt 30 zw" (oraz brak określenia rodzaju -> domyślnie "zwykly").
+     * "ciagniony" — zapisy: "∅30ciąg", "∅30 ciąg", "∅30 ciągniony", "fi 30 ciąg." -> roundBarType: "ciagniony".
+     * "zebrowany" — zapisy: "∅30 że", "∅30 żebr", "∅30 żebro", "∅30 żebrowany", "fi 30 żebr." -> roundBarType: "zebrowany".
+   - ⚠️ WAŻNE: Zapisy z "ciąg", "ciągniony", "że", "żebr", "żebro", "żebrowany", "zwy", "zwykły" (forma męska!) lub "∅30 zw." przy średnicach prętów to ZAWSZE "PRET_OKRAGLY", a NIGDY "RURA"!
+   - ⚠️ Odręczny symbol "∅" / "Ø" przed średnicą (np. "∅30", "Ø30", "∅16") to NIE jest cyfra "8" (nigdy nie zwracaj 830 zamiast 30)!
+   - Wymiary i długości: np. "fi 16 - 3,3,6" lub "∅30ciąg - 6,12" -> h = 30, width = 30, length = 18.0 (suma metrów po myślniku), quantity = 1, rawQuantityList = "6, 12".
    - Pręt kwadratowy: "■ 14 - 6,6,12" lub "kwadrat 14" -> h = 14, width = 14, length = 24m, quantity = 1.
 
 7. KĄTOWNIK (detectedType: "KATOWNIK"):
@@ -168,8 +181,13 @@ Odczytaj każdą widoczną linię elementów stalowych (od góry do dołu) i zwr
      * quantity: ilość sztuk (lub zsumowane sztuki po myślniku)
      * h: 0, width: 0, length: 0
 
-8. ⚠️ SPECYFIKA POLSKIEGO PISMA RĘCZNEGO:
+9. ⚠️ SPECYFIKA POLSKIEGO PISMA RĘCZNEGO I DOKŁADNOŚĆ CYFR:
+   - NIE UCINAJ LICZB DWUCYFROWYCH! Liczba "11" (dwie pionowe kreski obok siebie) to ZAWSZE 11, a NIE 1! Liczba "17" (pionowa kreska i 7 z poziomą poprzeczką) to ZAWSZE 17, a NIE 1! Zawsze policz dokładnie każdą cyfrę w liczbie po myślniku!
    - Cyfra 7 ma poziomą kreseczkę (poprzeczkę) w połowie wysokości. Cyfra 1 nie ma poprzeczki.
+   - BARDZO UWAŻNIE odróżniaj cyfry "9", "3" oraz "8":
+     * Cyfra "9" ma zamknięte kółko u góry i pojedynczą prostą lub lekko zakrzywioną nóżkę w dół (lewy dół otwarty).
+     * Cyfra "3" jest całkowicie otwarta z lewej strony (dwa łuki otwarte w lewo).
+     * Cyfra "8" ma dwa zamknięte brzuszki (górny i dolny zamknięte).
    - Przecinek dziesiętny w wymiarach (np. 60,3 = 60.3; 48,3 = 48.3).
    - Przecinek po myślniku dla BLACHY = osobne sztuki do zsumowania (1, 2, 4 -> 7 sztuk). W polu rawQuantityList podaj '1, 2, 4'.
    - Przecinek po myślniku dla PROFILI / PRĘTÓW = odcinki w metrach do zsumowania (6, 12 -> 18 m). W polu rawQuantityList podaj '6, 12'.
@@ -180,10 +198,12 @@ Odczytaj każdą widoczną linię elementów stalowych (od góry do dołu) i zwr
       let responseText = "";
 
       // List of supported Gemini models in order of priority:
-      // 1. gemini-3.1-flash-lite - High throughput, minimal latency, dedicated quota pool
-      // 2. gemini-2.5-flash - Multimodal fallback with fast structured JSON
-      // 3. gemini-flash-latest - Standard flash model
+      // 1. gemini-4-hydrogen - Gemini 4 Flash model, high accuracy & speed for handwritten OCR
+      // 2. gemini-3.1-flash-lite - High throughput, minimal latency, dedicated quota pool
+      // 3. gemini-2.5-flash - Multimodal fallback with fast structured JSON
+      // 4. gemini-flash-latest - Standard flash model
       const modelsToTry = [
+        "gemini-4-hydrogen",
         "gemini-3.1-flash-lite",
         "gemini-2.5-flash",
         "gemini-flash-latest"
@@ -206,6 +226,7 @@ Odczytaj każdą widoczną linię elementów stalowych (od góry do dołu) i zwr
                     properties: {
                       detectedType: {
                         type: Type.STRING,
+                        enum: ["BLACHA", "CEOWNIK", "DWUTEOWNIK", "PRET_OKRAGLY", "PRET_KWADRATOWY", "PRET_PLASKI", "PROFIL_ZAMKNIETY", "RURA_OKRAGLA", "RURA", "KATOWNIK", "INNY"],
                         description: "Musi być dokładnie: BLACHA, CEOWNIK, DWUTEOWNIK, PRET_OKRAGLY, PRET_KWADRATOWY, PRET_PLASKI, PROFIL_ZAMKNIETY, RURA_OKRAGLA, RURA, KATOWNIK lub INNY"
                       },
                       h: {
@@ -218,27 +239,27 @@ Odczytaj każdą widoczną linię elementów stalowych (od góry do dołu) i zwr
                       },
                       length: {
                         type: Type.NUMBER,
-                        description: "Długość odcinka w metrach. Jeśli podana w mm (np. 3000), przelicz na metry (3.0). Dla INNY uzyj 0."
+                        description: "Długość odcinka w metrach (0 dla RURA w trybie pieces oraz dla INNY). Jeśli podana w mm (np. 3000), przelicz na metry (3.0)."
                       },
                       quantity: {
                         type: Type.INTEGER,
-                        description: "ZSUMOWANA ilość sztuk ze wszystkich liczb rozdzielonych przecinkami. Dla blach zsumuj sztuki z końca linii."
+                        description: "ZSUMOWANA ilość sztuk ze wszystkich liczb rozdzielonych przecinkami. Dla blach i rur w sztukach zsumuj sztuki z końca linii."
                       },
                       rawQuantityList: {
                         type: Type.STRING,
-                        description: "Oryginalna lista wszystkich odczytanych liczb po przecinku lub myślniku po kolei: dla blach lista sztuk (np. '1, 2, 4'), dla profili/prętów/płaskowników lista wszystkich odcinków w metrach (np. '6, 12, 6, 3')."
+                        description: "Oryginalna lista wszystkich odczytanych liczb po przecinku lub myślniku po kolei: dla blach/rur lista sztuk (np. '1, 2, 4'), dla profili/prętów/płaskowników lista wszystkich odcinków w metrach (np. '6, 12, 6, 3')."
                       },
                       isStandard: {
                         type: Type.BOOLEAN,
-                        description: "Czy profil jest standardowy (np. UNP 120, INP 160)."
+                        description: "Czy profil jest standardowy (tylko CEOWNIK UNP lub DWUTEOWNIK INP)."
                       },
                       standardProfileName: {
                         type: Type.STRING,
-                        description: "Pełna nazwa profilu standardowego: TYLKO 'UNP [rozmiar]' lub 'INP [rozmiar]'. Nigdy IPE ani NPE. Dla blach, prętów, płaskowników i INNY null."
+                        description: "Pełna nazwa profilu standardowego: TYLKO 'UNP [rozmiar]' lub 'INP [rozmiar]'. Nigdy IPE ani NPE. Dla pozostałych pusty string ''."
                       },
                        webThickness: {
                         type: Type.NUMBER,
-                        description: "Grubość ścianki w mm (dla PROFIL_ZAMKNIETY, RURA, KATOWNIK, np. 3 dla profilu 40x40x3). Dla innych null/opcjonalne."
+                        description: "Grubość ścianki w mm (dla PROFIL_ZAMKNIETY, RURA_OKRAGLA, KATOWNIK, np. 3 dla profilu 40x40x3). Dla innych 0."
                       },
                       originalText: {
                         type: Type.STRING,
@@ -246,11 +267,18 @@ Odczytaj każdą widoczną linię elementów stalowych (od góry do dołu) i zwr
                       },
                       pipeMode: {
                         type: Type.STRING,
-                        description: "Dla rur (RURA): 'pieces' lub 'meters'. Dla innych null lub puste."
+                        enum: ["pieces", "meters"],
+                        description: "Dla rur (RURA): 'pieces' lub 'meters'."
                       },
                       pipeType: {
                         type: Type.STRING,
-                        description: "Dla rur (RURA): 'zwykla' lub 'wiertnicza'. Dla innych null lub puste."
+                        enum: ["zwykla", "wiertnicza"],
+                        description: "Dla rur (RURA): 'zwykla' lub 'wiertnicza'."
+                      },
+                      roundBarType: {
+                        type: Type.STRING,
+                        enum: ["zwykly", "ciagniony", "zebrowany"],
+                        description: "Dla pręta okrągłego (PRET_OKRAGLY): 'zwykly', 'ciagniony' lub 'zebrowany'."
                       },
                       customName: {
                         type: Type.STRING,
@@ -273,8 +301,10 @@ Odczytaj każdą widoczną linię elementów stalowych (od góry do dołu) i zwr
             }
           };
 
-          // Optimize thinking configuration per model to prevent hidden reasoning lag
-          if (modelName === "gemini-3.8-flash" || modelName === "gemini-flash-latest") {
+          // Optimize thinking configuration per model: MEDIUM on gemini-4-hydrogen balances OCR accuracy with speed
+          if (modelName === "gemini-4-hydrogen") {
+            modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MEDIUM };
+          } else if (modelName === "gemini-3.8-flash" || modelName === "gemini-flash-latest") {
             modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
           } else if (modelName === "gemini-3.1-flash-lite") {
             modelConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.MINIMAL };
@@ -363,7 +393,12 @@ Odczytaj każdą widoczną linię elementów stalowych (od góry do dołu) i zwr
         throw lastError || new Error("Nie udało się uzyskać odpowiedzi od AI po wielokrotnych próbach.");
       }
 
-      const parsedResult = JSON.parse(responseText.trim());
+      const cleanedJson = responseText
+        .trim()
+        .replace(/^```(?:json)?\s*/i, "")
+        .replace(/\s*```$/i, "")
+        .trim();
+      const parsedResult = JSON.parse(cleanedJson);
       
       // Comprehensive programmatic normalization
       if (parsedResult && Array.isArray(parsedResult.items)) {
@@ -403,6 +438,18 @@ Odczytaj każdą widoczną linię elementów stalowych (od góry do dołu) i zwr
         parsedResult.items = parsedResult.items.map((item: any) => {
           const rawText = item.originalText || "";
           const textLower = rawText.toLowerCase();
+
+          // Sanitize literal "null" strings and ensure numeric fields are never null/NaN
+          if (item.standardProfileName === "null" || item.standardProfileName === "") item.standardProfileName = null;
+          if (item.pipeMode === "null" || item.pipeMode === "") item.pipeMode = undefined;
+          if (item.pipeType === "null" || item.pipeType === "") item.pipeType = undefined;
+          if (item.roundBarType === "null" || item.roundBarType === "") item.roundBarType = undefined;
+          if (item.customName === "null") item.customName = undefined;
+          if (item.customDimensions === "null") item.customDimensions = undefined;
+          item.h = Number(item.h) || 0;
+          item.width = Number(item.width) || 0;
+          item.length = Number(item.length) || 0;
+          item.quantity = Math.max(1, Math.round(Number(item.quantity) || 1));
 
           // 0. SPECIAL NON-CALCULATED ITEMS (detectedType: "INNY")
           // Specific user requirement: Mark as "INNY" ONLY non-calculated items:
@@ -605,7 +652,7 @@ Odczytaj każdą widoczną linię elementów stalowych (od góry do dołu) i zwr
           const isExplicitProfilKeyword = textLower.includes("profil") || textLower.includes("prof.") || textLower.includes("pz ");
 
           const isAngleBar = textLower.startsWith("l ") || textLower.startsWith("l-") || textLower.startsWith("l/") || textLower.includes("katownik") || textLower.includes("kątownik");
-          const isRoundPipe = textLower.includes("rura okr") || /\bro\b/i.test(textLower) || textLower.includes("fi ") || textLower.includes("ø") || textLower.includes("średn");
+          const isRoundPipe = textLower.includes("rura") || /\bro\b/i.test(textLower) || /\bfi\b/i.test(textLower) || /[ø∅Ø]/i.test(rawText) || /(?:^|\b)r\s*(?:[ø∅Ø]|fi)?\s*\d+(?:[.,]\d+)?\s*[xX*]\s*\d+/i.test(rawText) || textLower.includes("średn");
 
           if (!isAngleBar && !isRoundPipe && (item.detectedType === "PROFIL_ZAMKNIETY" || threeDimProfileMatch || profileWithWallMatch || (isExplicitProfilKeyword && !isCeownik && !isDwuteownik))) {
             let dim1 = 0;
@@ -654,12 +701,72 @@ Odczytaj każdą widoczną linię elementów stalowych (od góry do dołu) i zwr
             }
           }
 
-          // 5. NORMALIZATION OF PRET_PLASKI (Flat Bar / Płaskownik)
+          // 5. NORMALIZATION OF RURA_OKRAGLA (Round Pipe with wall thickness: e.g. "R ∅ 38x8", "R ø 38x8", "RO 60,3x3,2", "∅38x8")
+          // MUST run BEFORE PRET_PLASKI so "R ∅ 38x8" is never misclassified as flat bar (Płaskownik)
+          const ruraOkraglaExplicitMatch = rawText.match(/(?:(?:^|\b)(?:rura(?:\s+okr(?:ągła|agla|\.?))?|ro|r)\s*(?:[∅øØ]|fi)?|(?:[∅øØ]|fi))\s*(\d+(?:[.,]\d+)?)\s*[xX*]\s*(\d+(?:[.,]\d+)?)/i);
+          const hasGenericPipeTypeKeyword = /\bwiert|zwyk[łl]a\b/i.test(textLower);
+          const isRuraOkragla =
+            item.detectedType === "RURA_OKRAGLA" ||
+            /\bro\b/i.test(textLower) ||
+            textLower.includes("rura okr") ||
+            Boolean(ruraOkraglaExplicitMatch && !isAngleBar && !hasGenericPipeTypeKeyword);
+
+          if (isRuraOkragla && !isAngleBar) {
+            item.detectedType = "RURA_OKRAGLA";
+            item.isStandard = false;
+            item.standardProfileName = null;
+
+            const dimMatch = ruraOkraglaExplicitMatch
+              ? [ruraOkraglaExplicitMatch[0], ruraOkraglaExplicitMatch[1], ruraOkraglaExplicitMatch[2]]
+              : rawText.match(/(\d+(?:[.,]\d+)?)\s*[xX*]\s*(\d+(?:[.,]\d+)?)/);
+
+            if (dimMatch) {
+              const d1 = parseFloat(dimMatch[1].replace(',', '.'));
+              const d2 = parseFloat(dimMatch[2].replace(',', '.'));
+              if (d1 > 0 && d2 > 0) {
+                item.h = Math.max(d1, d2);
+                item.width = item.h;
+                item.webThickness = Math.min(d1, d2);
+              }
+            } else if (!item.h) {
+              const diaMatch = rawText.match(/(?:[∅øØ]|fi|ro|\br\b)\s*(\d+(?:[.,]\d+)?)/i) || rawText.match(/(\d+(?:[.,]\d+)?)/);
+              if (diaMatch) {
+                item.h = parseFloat(diaMatch[1].replace(',', '.'));
+                item.width = item.h;
+              }
+            } else {
+              item.width = item.h;
+            }
+
+            if (!item.webThickness) {
+              item.webThickness = 3.2;
+            }
+
+            item.quantity = 1;
+            const afterDashPipe = rawText.match(/[-–—:=]\s*([0-9.,+\s]+)(?:mb?|m)?\s*$/i);
+            if (afterDashPipe) {
+              const parsedNums = afterDashPipe[1].replace(/,/g, '.').match(/\d+(?:\.\d+)?/g);
+              if (parsedNums && parsedNums.length > 0) {
+                const totalMeters = parsedNums.reduce((acc: number, val: string) => acc + parseFloat(val), 0);
+                if (totalMeters > 0) {
+                  item.length = totalMeters;
+                  item.rawQuantityList = parsedNums.join(', ');
+                }
+              }
+            } else if (!item.length || item.length <= 0) {
+              item.length = 6.0;
+            }
+            return item;
+          }
+
+          // 6. NORMALIZATION OF PRET_PLASKI (Flat Bar / Płaskownik)
           // e.g. "60x12 - 6,12", "80x10 - 6,12" -> width: 60, h: 12, length: 18m, quantity: 1
-          // CRITICAL: A flat bar NEVER has 3 dimensions (like 80x80x5) and NEVER has equal dimensions (like 80x80)!
+          // CRITICAL: A flat bar NEVER has 3 dimensions (like 80x80x5), NEVER has equal dimensions (like 80x80),
+          // and NEVER has pipe/diameter markers (R, RO, Rura, ∅, ø, Ø, fi)!
           const hasThreeDims = /\b\d{1,3}\s*[xX*]\s*\d{1,3}\s*[xX*]\s*\d+(?:[.,]\d+)?\b/.test(rawText);
+          const hasPipeOrDiameterMarker = /\b(?:rura|ro)\b|(?:^|\b)r\s*(?:[∅øØ]|fi|\d)|[∅øØ]|\bfi\b|średn|sredn/i.test(rawText);
           
-          if (!hasThreeDims && item.detectedType !== "PROFIL_ZAMKNIETY") {
+          if (!hasThreeDims && !hasPipeOrDiameterMarker && item.detectedType !== "PROFIL_ZAMKNIETY" && item.detectedType !== "RURA_OKRAGLA" && item.detectedType !== "RURA") {
             const flatBarMatch = rawText.match(/(?:#|pl|płaskownik|płas|pł|b|gr)?\s*(\d{1,3})\s*[xX]\s*(\d{1,3})\s*[-–—]/i) ||
                                  (textLower.includes("płaskownik") || textLower.includes("płas") ? rawText.match(/(\d{1,3})\s*[xX]\s*(\d{1,3})/) : null);
             if (flatBarMatch) {
@@ -694,105 +801,119 @@ Odczytaj każdą widoczną linię elementów stalowych (od góry do dołu) i zwr
             }
           }
 
-          // 5. NORMALIZATION OF RURA_OKRAGLA (Round Pipe with calculated weight)
-          const isRuraOkragla = item.detectedType === "RURA_OKRAGLA" ||
-            /\bro\b/i.test(textLower) ||
-            textLower.includes("rura okr") ||
-            (/(?:rura|ro|fi|∅|Ø)?\s*\d+(?:\.\d+)?\s*x\s*\d+(?:\.\d+)?\s*[-–—]/i.test(textLower) && (textLower.includes("rura") || /\bro\b/i.test(textLower)));
+          // 6. NORMALIZATION OF PRET_OKRAGLY (Round Bar: zwykły, ciągniony, żebrowany)
+          const hasRoundBarKeyword = /(?:ciąg|ciagn|żeb|zeb|(?:^|[\s0-9])(?:że|ze)(?:\b|\s|$|\.)|zwyk[łl]y|(?:^|[\s0-9])zwy\.?(?:\b|\s|$)|\bpręt|\bpret)/i.test(textLower);
+          const hasPipeExplicitKeyword = /\brura\b|wiert|zwyk[łl]a/i.test(textLower);
+          const isPretOkragly = (item.detectedType === "PRET_OKRAGLY" || (hasRoundBarKeyword && !hasPipeExplicitKeyword)) && !hasPipeExplicitKeyword && !/\bro\b|rura okr/i.test(textLower);
 
-          if (isRuraOkragla) {
-            item.detectedType = "RURA_OKRAGLA";
+          if (isPretOkragly) {
+            item.detectedType = "PRET_OKRAGLY";
             item.isStandard = false;
             item.standardProfileName = null;
 
-            const dimMatch = textLower.match(/(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)/);
-            if (dimMatch) {
-              const d1 = parseFloat(dimMatch[1]);
-              const d2 = parseFloat(dimMatch[2]);
-              if (d1 > 0 && d2 > 0) {
-                item.h = Math.max(d1, d2);
-                item.width = item.h;
-                item.webThickness = Math.min(d1, d2);
-              }
-            } else if (!item.h) {
-              const diaMatch = textLower.match(/(\d+(?:\.\d+)?)/);
+            if (/ciąg|ciagn/i.test(textLower)) {
+              item.roundBarType = "ciagniony";
+            } else if (/żeb|zeb|(?:^|[\s0-9])(?:że|ze)(?:\b|\s|$|\.)/i.test(textLower)) {
+              item.roundBarType = "zebrowany";
+            } else if (/zwyk[łl]y|(?:^|[\s0-9])(?:zwy|zw)\.?(?:\b|\s|$)/i.test(textLower)) {
+              item.roundBarType = "zwykly";
+            } else if (item.roundBarType !== "ciagniony" && item.roundBarType !== "zebrowany") {
+              item.roundBarType = "zwykly";
+            }
+
+            if (!item.h || item.h === 0) {
+              const diaMatch = rawText.match(/(?:fi|∅|Ø)\s*[-_]?\s*(\d+(?:[.,]\d+)?)/i) || rawText.match(/\b(\d+)\b/);
               if (diaMatch) {
-                item.h = parseFloat(diaMatch[1]);
-                item.width = item.h;
+                item.h = parseFloat(diaMatch[1].replace(',', '.'));
               }
             }
 
-            if (!item.webThickness) {
-              item.webThickness = 3.2;
+            // Fix common OCR glitch where 'ø'/'Ø' before round bar diameter is misread as leading '8' (e.g. ø30 -> 830)
+            const roundedBarH = Math.round(item.h || 0);
+            const misreadBarLeading8 = [810, 812, 814, 816, 818, 820, 822, 824, 825, 828, 830, 832, 835, 840, 845, 850, 860];
+            if (misreadBarLeading8.includes(roundedBarH)) {
+              item.h = Number(String(roundedBarH).slice(1));
             }
+            item.width = item.h;
+            item.quantity = 1;
 
-            const numbers = rawText.match(/(?:[-–—\s])\s*([0-9.,\s+]+)$/);
-            if (numbers) {
-              const parsedNums = numbers[1].replace(/,/g, '.').match(/\d+(?:\.\d+)?/g);
-              if (parsedNums && parsedNums.length > 0) {
-                const totalMeters = parsedNums.reduce((acc: number, val: string) => acc + parseFloat(val), 0);
+            const afterDashBar = rawText.match(/[-–—:=]\s*([0-9.,+\s]+)(?:mb?|m)?\s*$/i);
+            if (afterDashBar) {
+              const nums = afterDashBar[1].replace(/,/g, '.').match(/\d+(?:\.\d+)?/g);
+              if (nums && nums.length > 0) {
+                const totalMeters = nums.reduce((acc: number, val: string) => acc + parseFloat(val), 0);
                 if (totalMeters > 0) {
                   item.length = totalMeters;
-                  item.quantity = 1;
+                  item.rawQuantityList = nums.join(', ');
                 }
               }
+            } else if (!item.length || item.length <= 0) {
+              item.length = 6.0;
             }
             return item;
           }
 
-          // 6. NORMALIZATION OF RURA (Generic pipe / drilling pipe)
+          // 8. NORMALIZATION OF RURA (Generic pipe / drilling pipe)
+          const hasPipeSubtypeKeyword = /zwyk[łl]a|wiert|\bwiert\.?\b/i.test(textLower) || (/\bzw\.?\b/i.test(textLower) && item.detectedType !== "PRET_OKRAGLY");
           const isRura = item.detectedType === "RURA" || 
-            (rawText && /(?:^|\b)(?:RURA|R\s*fi|R\s*∅|R\s*Ø)\b/i.test(rawText));
+            hasPipeSubtypeKeyword ||
+            (rawText && /(?:^|\b)(?:RURA\b|R\s*(?:fi|∅|ø|Ø)(?=\s|\d|$))/i.test(rawText));
 
           if (isRura) {
             item.detectedType = "RURA";
             item.isStandard = false;
             item.standardProfileName = null;
 
-            if (!item.pipeType) {
+            if (!item.pipeType || (item.pipeType !== "wiertnicza" && item.pipeType !== "zwykla")) {
               item.pipeType = textLower.includes("wiert") ? "wiertnicza" : "zwykla";
             }
 
             if (!item.h || item.h === 0) {
-              const diaMatch = rawText.match(/(?:fi|R|∅|Ø|\brura\b)\s*[-_]?\s*(\d+(?:\.\d+)?)/i) || rawText.match(/\b(\d+)\b/);
+              const diaMatch = rawText.match(/(?:fi|R|∅|Ø|\brura\b)\s*[-_]?\s*(\d+(?:[.,]\d+)?)/i) || rawText.match(/\b(\d+)\b/);
               if (diaMatch) {
-                item.h = parseFloat(diaMatch[1]);
-                item.width = item.h;
+                item.h = parseFloat(diaMatch[1].replace(',', '.'));
+              }
+            }
+
+            // Fix common handwritten OCR glitch where diameter symbol 'ø'/'Ø' before pipe diameter is misread as leading '8' (e.g. ø90 -> 890)
+            const roundedH = Math.round(item.h || 0);
+            const misreadLeading8 = [832, 840, 850, 860, 863, 875, 880, 890, 8100, 8110, 8125, 8140, 8160, 8200];
+            if (misreadLeading8.includes(roundedH) || (roundedH === 890 && /(?:ø|Ø|fi)\s*90/i.test(rawText))) {
+              item.h = Number(String(roundedH).slice(1));
+            }
+            item.width = item.h;
+
+            let mode: "pieces" | "meters" = item.pipeMode === "meters" ? "meters" : "pieces";
+            if (!item.pipeMode) {
+              mode = (/\b\d+(?:[.,]\d+)?\s*m(?:b)?\b/i.test(rawText) || textLower.includes("12m")) ? "meters" : "pieces";
+            }
+            item.pipeMode = mode;
+
+            // Only override AI quantity/length from rawText when an explicit separator (-, :, =) or trailing unit is present
+            const afterExplicitSep = rawText.match(/[-–—:=]\s*([0-9.,+\s]+)(?:szt\.?|mb?|m)?\s*$/i);
+            if (afterExplicitSep) {
+              const numbers = afterExplicitSep[1].replace(/,/g, mode === "meters" ? "." : " ").match(/\d+(?:\.\d+)?/g);
+              if (numbers && numbers.length > 0) {
+                const sum = numbers.reduce((acc: number, numStr: string) => acc + parseFloat(numStr), 0);
+                if (sum > 0) {
+                  if (mode === "pieces") {
+                    item.quantity = Math.max(1, Math.round(sum));
+                    item.length = 0;
+                    item.rawQuantityList = numbers.join(",");
+                  } else {
+                    item.quantity = 1;
+                    item.length = sum;
+                    item.rawQuantityList = numbers.join(",");
+                  }
+                }
               }
             } else {
-              item.width = item.h;
-            }
-
-            let mode = item.pipeMode;
-            if (!mode) {
-              mode = (/\b\d+\s*m(?:b)?\b/i.test(rawText) || textLower.includes("12m")) ? "meters" : "pieces";
-              item.pipeMode = mode;
-            }
-
-            const lastPartMatch = rawText.match(/(?:L\s*[-_]?\s*|[-–—\s])\s*([0-9a-zA-Z\s+*.,/]+)$/);
-            let partToParse = lastPartMatch ? lastPartMatch[1] : "";
-            if (!partToParse) partToParse = rawText;
-
-            const numbers = partToParse.match(/\d+(?:\.\d+)?/g);
-            if (numbers && numbers.length > 0) {
-              const filteredNumbers = (partToParse === rawText && item.h)
-                ? numbers.filter((numStr: string, index: number) => {
-                    if (index === 0 && parseFloat(numStr) === item.h) return false;
-                    return true;
-                  })
-                : numbers;
-
-              if (filteredNumbers.length > 0) {
-                const sum = filteredNumbers.reduce((acc: number, numStr: string) => acc + parseFloat(numStr), 0);
-                if (mode === "pieces") {
-                  item.quantity = Math.round(sum);
-                  item.length = 0;
-                  item.rawQuantityList = filteredNumbers.join(",");
-                } else {
-                  item.quantity = 1;
-                  item.length = sum;
-                  item.rawQuantityList = filteredNumbers.join(",");
-                }
+              if (mode === "pieces") {
+                item.length = 0;
+                item.quantity = Math.max(1, Math.round(Number(item.quantity) || 1));
+              } else {
+                item.quantity = 1;
+                item.length = Number(item.length) || 0;
               }
             }
             return item;
@@ -828,6 +949,23 @@ Odczytaj każdą widoczną linię elementów stalowych (od góry do dołu) i zwr
         error: error?.message || "Wystąpił nieoczekiwany błąd podczas komunikacji z AI." 
       });
     }
+  });
+
+  // Always return JSON for unmatched /api/* routes instead of falling through to SPA HTML
+  app.all("/api/*", (_req, res) => {
+    res.status(404).json({ error: "Nie znaleziono żądanego punktu końcowego API." });
+  });
+
+  // Express JSON error handler (e.g. PayloadTooLargeError or invalid JSON body)
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.path.startsWith("/api/") || req.xhr || req.headers.accept?.includes("application/json")) {
+      const status = err?.status || err?.statusCode || 500;
+      const message = status === 413
+        ? "Przesłane zdjęcie jest zbyt duże. Wybierz mniejszy plik lub spróbuj ponownie."
+        : (err?.message || "Błąd przetwarzania żądania na serwerze.");
+      return res.status(status).json({ error: message });
+    }
+    next(err);
   });
 
   // Serve static files in production or use Vite middleware in development

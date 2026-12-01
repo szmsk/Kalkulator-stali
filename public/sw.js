@@ -1,5 +1,5 @@
 // Minimal service worker for PWA support
-const CACHE_NAME = 'kalkulator-stali-v1';
+const CACHE_NAME = 'kalkulator-stali-v2';
 const ASSETS = [
   '/',
   '/index.html',
@@ -29,10 +29,16 @@ self.addEventListener('activate', (e) => {
 });
 
 self.addEventListener('fetch', (e) => {
-  // Let the browser handle standard requests, fallback to cache if offline
+  const url = new URL(e.request.url);
+  if (e.request.method !== 'GET' || url.pathname.startsWith('/api/')) {
+    return;
+  }
+
+  // Let the browser handle standard GET requests, fallback to cache if offline
   e.respondWith(
-    fetch(e.request).catch(() => {
-      return caches.match(e.request);
+    fetch(e.request).catch(async () => {
+      const cached = await caches.match(e.request);
+      return cached || Response.error();
     })
   );
 });

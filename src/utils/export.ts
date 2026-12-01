@@ -8,9 +8,9 @@ function stripDiacritics(str: string): string {
   const map: { [key: string]: string } = {
     'ą': 'a', 'ć': 'c', 'ę': 'e', 'ł': 'l', 'ń': 'n', 'ó': 'o', 'ś': 's', 'ź': 'z', 'ż': 'z',
     'Ą': 'A', 'Ć': 'C', 'Ę': 'E', 'Ł': 'L', 'Ń': 'N', 'Ó': 'O', 'Ś': 'S', 'Ź': 'Z', 'Ż': 'Z',
-    '∅': 'Fi ', 'Ø': 'Fi '
+    '∅': 'Ø'
   };
-  return str.replace(/[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ∅Ø]/g, match => map[match] || match);
+  return str.replace(/[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ∅]/g, match => map[match] || match);
 }
 
 /**
@@ -59,7 +59,7 @@ export function exportToExcel(items: CalculationItem[], totalWeight: number): vo
 
     return {
       'Lp.': index + 1,
-      'Typ elementu': item.type === 'INNY' ? (item.customName || 'Inne') : item.type === 'BLACHA' ? 'Blacha' : item.type === 'CEOWNIK' ? 'Ceownik g/w' : item.type === 'DWUTEOWNIK' ? 'Dwuteownik' : item.type === 'PRET_OKRAGLY' ? 'Pręt okrągły gładki' : item.type === 'PRET_KWADRATOWY' ? 'Pręt kwadratowy' : item.type === 'PRET_PLASKI' ? 'Pręt płaski / Płaskownik' : item.type === 'RURA_OKRAGLA' ? 'Rura okrągła' : item.type === 'RURA' ? (item.pipeType === 'wiertnicza' ? 'Rura wiertnicza' : 'Rura zwykła') : item.type === 'KATOWNIK' ? 'Kątownik' : 'Profil zamknięty',
+      'Typ elementu': item.type === 'INNY' ? (item.customName || 'Inne') : item.type === 'BLACHA' ? 'Blacha' : item.type === 'CEOWNIK' ? 'Ceownik g/w' : item.type === 'DWUTEOWNIK' ? 'Dwuteownik' : item.type === 'PRET_OKRAGLY' ? (item.roundBarType === 'ciagniony' ? 'Pręt okrągły ciągniony' : item.roundBarType === 'zebrowany' ? 'Pręt okrągły żebrowany' : 'Pręt okrągły zwykły') : item.type === 'PRET_KWADRATOWY' ? 'Pręt kwadratowy' : item.type === 'PRET_PLASKI' ? 'Pręt płaski / Płaskownik' : item.type === 'RURA_OKRAGLA' ? 'Rura okrągła' : item.type === 'RURA' ? (item.pipeType === 'wiertnicza' ? 'Rura wiertnicza' : 'Rura zwykła') : item.type === 'KATOWNIK' ? 'Kątownik' : 'Profil zamknięty',
       'Profil': item.type === 'INNY' ? '' : item.type === 'PRET_PLASKI' ? `${Math.max(item.width, item.h)}x${Math.min(item.width, item.h)}` : item.isStandard ? (item.profileName || 'Standardowy') : (item.type === 'RURA_OKRAGLA' ? `Fi ${item.h}x${item.webThickness || 3.2} mm` : item.type === 'RURA' ? `Fi ${item.h} mm` : item.type === 'KATOWNIK' ? 'Niestandardowy (Kątownik)' : 'Niestandardowy (Geom.)'),
       'Wymiary podstawowe': dimensionsStr,
       'Grubości ścianek': wallThicknessStr,
@@ -116,8 +116,8 @@ export function exportToPDF(items: CalculationItem[], totalWeight: number): void
   });
 
   const dateStr = new Date().toLocaleString('pl-PL');
-  const totalSheetsPieces = items.filter(item => item.type === 'BLACHA').reduce((sum, item) => sum + item.quantity, 0);
-  const totalProfilesLength = items.filter(item => item.type !== 'BLACHA').reduce((sum, item) => sum + (item.length * item.quantity), 0);
+  const totalSheetsPieces = items.filter(item => item.type === 'BLACHA').reduce((sum, item) => sum + (item.quantity || 0), 0);
+  const totalProfilesLength = items.filter(item => item.type !== 'BLACHA').reduce((sum, item) => sum + ((item.length || 0) * (item.quantity || 1)), 0);
 
   // Document Title & Header
   doc.setFillColor(30, 41, 59); // Slate-800
@@ -162,7 +162,7 @@ export function exportToPDF(items: CalculationItem[], totalWeight: number): void
                       item.type === 'BLACHA' ? 'Blacha' : 
                       item.type === 'CEOWNIK' ? 'Ceownik g/w' : 
                       item.type === 'DWUTEOWNIK' ? 'Dwuteownik' : 
-                      item.type === 'PRET_OKRAGLY' ? 'Pręt okrągły' : 
+                      item.type === 'PRET_OKRAGLY' ? (item.roundBarType === 'ciagniony' ? 'Pręt okrągły ciągniony' : item.roundBarType === 'zebrowany' ? 'Pręt okrągły żebrowany' : 'Pręt okrągły zwykły') : 
                       item.type === 'PRET_KWADRATOWY' ? 'Pręt kwadratowy' : 
                       item.type === 'PRET_PLASKI' ? 'Pręt płaski' : 
                       item.type === 'RURA_OKRAGLA' ? 'Rura okrągła' :
@@ -175,11 +175,11 @@ export function exportToPDF(items: CalculationItem[], totalWeight: number): void
     if (item.type === 'INNY') {
       profileLabel = '';
     } else if (item.type === 'PRET_OKRAGLY') {
-      profileLabel = `Fi ${item.h} mm`;
+      profileLabel = `∅ ${item.h} mm`;
     } else if (item.type === 'RURA_OKRAGLA') {
-      profileLabel = `Fi ${item.h}x${item.webThickness || 3.2} mm`;
+      profileLabel = `∅ ${item.h}x${item.webThickness || 3.2} mm`;
     } else if (item.type === 'RURA') {
-      profileLabel = `Fi ${item.h} mm`;
+      profileLabel = `∅ ${item.h} mm`;
     } else if (item.type === 'KATOWNIK') {
       profileLabel = `L ${item.h}x${item.width} mm`;
     } else if (item.type === 'PRET_KWADRATOWY') {
@@ -196,20 +196,25 @@ export function exportToPDF(items: CalculationItem[], totalWeight: number): void
     let dimLabel = '';
     const isMetersOnly = item.type === 'PRET_OKRAGLY' || item.type === 'PRET_KWADRATOWY' || item.type === 'PRET_PLASKI' || item.type === 'PROFIL_ZAMKNIETY' || item.type === 'KATOWNIK' || item.type === 'RURA_OKRAGLA';
 
+    const safeLen = Number(item.length) || 0;
+    const safeQty = Number(item.quantity) || 1;
+    const safeUnitW = Number(item.calculatedWeightPerUnit) || 0;
+    const safeTotalW = Number(item.calculatedWeightTotal) || 0;
+
     if (item.type === 'INNY') {
       dimLabel = item.customDimensions || 'Pozycja nieliczona';
     } else if (item.type === 'BLACHA') {
-      dimLabel = `${item.h} x ${item.width} x ${Math.round(item.length * 1000)} mm`;
+      dimLabel = `${item.h} x ${item.width} x ${Math.round(safeLen * 1000)} mm`;
     } else if (item.type === 'RURA_OKRAGLA') {
-      dimLabel = `Fi ${item.h} mm, Dl: ${item.length.toFixed(2)} m`;
+      dimLabel = `∅ ${item.h} mm, Dl: ${safeLen.toFixed(2)} m`;
     } else if (item.type === 'RURA') {
-      dimLabel = `Srednica fi ${item.h} mm`;
+      dimLabel = `Srednica ∅ ${item.h} mm`;
     } else if (item.type === 'PRET_OKRAGLY' || item.type === 'PRET_KWADRATOWY') {
-      dimLabel = `Dlugosc: ${item.length.toFixed(2)} m`;
+      dimLabel = `Dlugosc: ${safeLen.toFixed(2)} m`;
     } else if (item.type === 'PRET_PLASKI') {
       dimLabel = `${Math.max(item.width, item.h)}x${Math.min(item.width, item.h)}`;
     } else {
-      dimLabel = `${item.h} x ${item.width} mm x ${item.length.toFixed(2)} m`;
+      dimLabel = `${item.h} x ${item.width} mm x ${safeLen.toFixed(2)} m`;
     }
 
     // Determine thickness label
@@ -228,16 +233,16 @@ export function exportToPDF(items: CalculationItem[], totalWeight: number): void
       stripDiacritics(profileLabel),
       stripDiacritics(dimLabel),
       stripDiacritics(thickLabel),
-      item.type === 'INNY' ? `${item.quantity} szt.` :
+      item.type === 'INNY' ? `${safeQty} szt.` :
       (item.type === 'BLACHA' 
-        ? `${item.quantity} szt.` 
+        ? `${safeQty} szt.` 
         : isMetersOnly
-          ? `${item.length.toFixed(2)} m`
+          ? `${safeLen.toFixed(2)} m`
           : item.type === 'RURA'
-            ? (item.pipeMode === 'meters' ? `${item.length.toFixed(2)} m` : `${item.quantity} szt.`)
-            : `${item.quantity} szt. x ${item.length.toFixed(2)} m`),
-      (item.type === 'RURA' || item.type === 'INNY') ? '-' : `${item.calculatedWeightPerUnit.toFixed(2)} kg`,
-      (item.type === 'RURA' || item.type === 'INNY') ? '-' : `${item.calculatedWeightTotal.toFixed(2)} kg`
+            ? (item.pipeMode === 'meters' ? `${safeLen.toFixed(2)} m` : `${safeQty} szt.`)
+            : `${safeQty} szt. x ${safeLen.toFixed(2)} m`),
+      (item.type === 'RURA' || item.type === 'INNY') ? '-' : `${safeUnitW.toFixed(2)} kg`,
+      (item.type === 'RURA' || item.type === 'INNY') ? '-' : `${safeTotalW.toFixed(2)} kg`
     ];
   });
 
@@ -280,9 +285,9 @@ export function exportToPDF(items: CalculationItem[], totalWeight: number): void
     },
     columnStyles: {
       0: { cellWidth: 12, halign: 'center' },
-      1: { cellWidth: 35 },
-      2: { cellWidth: 42 },
-      3: { cellWidth: 62 },
+      1: { cellWidth: 40 },
+      2: { cellWidth: 40 },
+      3: { cellWidth: 59 },
       4: { cellWidth: 33 },
       5: { cellWidth: 26 },
       6: { cellWidth: 24 },

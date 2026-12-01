@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Trash2, Pencil, X, FileSpreadsheet, FileText, ShoppingBag, FolderGit2, RefreshCcw } from 'lucide-react';
-import { CalculationItem, ShapeType, ProfileSystem } from '../types';
+import { CalculationItem, ShapeType, ProfileSystem, RoundBarType } from '../types';
 import { exportToExcel, exportToPDF } from '../utils/export';
 import { calculateWeight } from '../utils/calculator';
 import { STANDARD_CHANNELS, STANDARD_IBEAMS, findStandardProfile } from '../data/profiles';
@@ -41,6 +41,7 @@ export default function CalculationList({
   const [editPipeMode, setEditPipeMode] = useState<'pieces' | 'meters'>('pieces');
   const [editPipeType, setEditPipeType] = useState<'zwykla' | 'wiertnicza'>('zwykla');
   const [editPipeManualWeight, setEditPipeManualWeight] = useState<number | ''>('');
+  const [editRoundBarType, setEditRoundBarType] = useState<RoundBarType>('zwykly');
 
   const [editCustomName, setEditCustomName] = useState<string>('');
   const [editCustomDimensions, setEditCustomDimensions] = useState<string>('');
@@ -80,12 +81,13 @@ export default function CalculationList({
 
   // Open the edit modal and populate state values
   const startEdit = (item: CalculationItem, index: number) => {
+    const isStandardType = item.type === 'CEOWNIK' || item.type === 'DWUTEOWNIK';
     setEditingItem(item);
     setEditingIndex(index);
     setEditType(item.type);
-    setEditIsStandard(item.isStandard);
+    setEditIsStandard(isStandardType ? Boolean(item.isStandard) : false);
     
-    if (item.isStandard && item.profileSystem) {
+    if (isStandardType && item.isStandard && item.profileSystem) {
       setEditProfileSystem(item.profileSystem);
       setEditProfileName(item.profileName || '');
     } else {
@@ -111,19 +113,20 @@ export default function CalculationList({
       }
     }
     
-    setEditH(item.h);
-    setEditWidth(item.width);
+    setEditH(Number(item.h) || 0);
+    setEditWidth(Number(item.width) || 0);
     
     // Length: BLACHA is stored in meters internally, but edited in mm (e.g. 2000 mm)
-    setEditLength(item.type === 'BLACHA' ? Math.round(item.length * 1000) : item.length);
+    setEditLength(item.type === 'BLACHA' ? Math.round((Number(item.length) || 0) * 1000) : (Number(item.length) || 0));
     
-    setEditQuantity(item.quantity);
+    setEditQuantity(Math.max(1, Number(item.quantity) || 1));
     setEditWebThickness(item.webThickness !== undefined ? item.webThickness : '');
     setEditFlangeThickness(item.flangeThickness !== undefined ? item.flangeThickness : '');
     
-    setEditPipeMode(item.pipeMode || 'pieces');
-    setEditPipeType(item.pipeType || 'zwykla');
-    setEditPipeManualWeight(item.type === 'RURA' ? item.calculatedWeightTotal : '');
+    setEditPipeMode(item.pipeMode === 'meters' ? 'meters' : 'pieces');
+    setEditPipeType(item.pipeType === 'wiertnicza' ? 'wiertnicza' : 'zwykla');
+    setEditPipeManualWeight(item.type === 'RURA' ? (item.calculatedWeightTotal ?? 0) : '');
+    setEditRoundBarType(item.roundBarType === 'ciagniony' ? 'ciagniony' : item.roundBarType === 'zebrowany' ? 'zebrowany' : 'zwykly');
 
     setEditCustomName(item.customName || '');
     setEditCustomDimensions(item.customDimensions || '');
@@ -157,6 +160,7 @@ export default function CalculationList({
           ? STANDARD_CHANNELS.find(p => p.system === 'UNP')
           : STANDARD_IBEAMS.find(p => p.system === 'INP');
         setEditProfileName(first ? first.name : (newType === 'CEOWNIK' ? 'UNP 80' : 'INP 120'));
+        setEditIsStandard(true);
       } else {
         setEditIsStandard(false);
       }
@@ -195,7 +199,8 @@ export default function CalculationList({
     } else if (editType === 'BLACHA') {
       specName = `Blacha ${editH}x${editWidth}x${editLength} mm`;
     } else if (editType === 'PRET_OKRAGLY') {
-      specName = `Pręt okr. ∅${editH}mm`;
+      const rTypeLabel = editRoundBarType === 'ciagniony' ? 'ciągniony' : editRoundBarType === 'zebrowany' ? 'żebrowany' : 'zwykły';
+      specName = `Pręt okr. ∅${editH}mm (${rTypeLabel})`;
     } else if (editType === 'PRET_KWADRATOWY') {
       specName = `Pręt kw. ■${editH}mm`;
     } else if (editType === 'PRET_PLASKI') {
@@ -253,6 +258,7 @@ export default function CalculationList({
       notes,
       pipeMode: editType === 'RURA' ? editPipeMode : undefined,
       pipeType: editType === 'RURA' ? editPipeType : undefined,
+      roundBarType: editType === 'PRET_OKRAGLY' ? editRoundBarType : undefined,
     };
 
     onUpdateItem(editingItem.id, updatedItem);
@@ -317,7 +323,7 @@ export default function CalculationList({
                     item.type === 'BLACHA' ? 'Blacha' : 
                     item.type === 'CEOWNIK' ? 'Ceownik g/w' : 
                     item.type === 'DWUTEOWNIK' ? 'Dwuteownik' :
-                    item.type === 'PRET_OKRAGLY' ? 'Pręt okrągły gładki' :
+                    item.type === 'PRET_OKRAGLY' ? (item.roundBarType === 'ciagniony' ? 'Pręt okrągły ciągniony' : item.roundBarType === 'zebrowany' ? 'Pręt okrągły żebrowany' : 'Pręt okrągły zwykły') :
                     item.type === 'PRET_KWADRATOWY' ? 'Pręt kwadratowy' :
                     item.type === 'PRET_PLASKI' ? 'Pręt płaski / Płaskownik' :
                     item.type === 'RURA_OKRAGLA' ? 'Rura okrągła' :
@@ -344,7 +350,7 @@ export default function CalculationList({
                           <div>{item.customDimensions || 'Pozycja nieliczona (brak wagi)'}</div>
                         ) : item.type === 'PRET_OKRAGLY' ? (
                           <>
-                            <div>Średnica: ∅ {item.h} mm</div>
+                            <div>Średnica: ∅ {item.h} mm | Typ: {item.roundBarType === 'ciagniony' ? 'Ciągniony' : item.roundBarType === 'zebrowany' ? 'Żebrowany' : 'Zwykły'}</div>
                             <div>Długość: {item.length} m</div>
                           </>
                         ) : item.type === 'PRET_KWADRATOWY' ? (
@@ -395,20 +401,20 @@ export default function CalculationList({
                       </td>
                       <td className="px-3 py-3.5 text-right font-medium text-slate-800 whitespace-nowrap">
                         {item.type === 'INNY'
-                          ? `${item.quantity} szt.`
+                          ? `${item.quantity ?? 1} szt.`
                           : item.type === 'BLACHA' 
-                            ? `${item.quantity} szt.` 
+                            ? `${item.quantity ?? 1} szt.` 
                             : (item.type === 'PRET_OKRAGLY' || item.type === 'PRET_KWADRATOWY' || item.type === 'PRET_PLASKI' || item.type === 'PROFIL_ZAMKNIETY' || item.type === 'KATOWNIK' || item.type === 'RURA_OKRAGLA')
-                              ? `${item.length.toLocaleString('pl-PL', { maximumFractionDigits: 2 })} m`
+                              ? `${(item.length ?? 0).toLocaleString('pl-PL', { maximumFractionDigits: 2 })} m`
                               : item.type === 'RURA'
                                 ? item.pipeMode === 'pieces'
-                                  ? `${item.quantity} szt.`
-                                  : `${item.length.toLocaleString('pl-PL', { maximumFractionDigits: 2 })} m`
-                                : `${item.quantity} szt. x ${item.length.toLocaleString('pl-PL', { maximumFractionDigits: 2 })} m`
+                                  ? `${item.quantity ?? 1} szt.`
+                                  : `${(item.length ?? 0).toLocaleString('pl-PL', { maximumFractionDigits: 2 })} m`
+                                : `${item.quantity ?? 1} szt. x ${(item.length ?? 0).toLocaleString('pl-PL', { maximumFractionDigits: 2 })} m`
                         }
                       </td>
                       <td className="px-3 py-3.5 text-right font-semibold text-slate-900 whitespace-nowrap">
-                        {(item.type === 'RURA' || item.type === 'INNY') ? '-' : `${item.calculatedWeightTotal.toLocaleString('pl-PL', { minimumFractionDigits: 1 })} kg`}
+                        {(item.type === 'RURA' || item.type === 'INNY') ? '-' : `${(item.calculatedWeightTotal ?? 0).toLocaleString('pl-PL', { minimumFractionDigits: 1 })} kg`}
                       </td>
                       <td className="px-3 py-3.5 text-center">
                         <div className="flex items-center justify-center gap-1">
@@ -567,34 +573,32 @@ export default function CalculationList({
                   Typ elementu
                 </label>
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
-                  {(['BLACHA', 'CEOWNIK', 'DWUTEOWNIK', 'PRET_OKRAGLY', 'PRET_KWADRATOWY', 'PRET_PLASKI', 'RURA_OKRAGLA', 'PROFIL_ZAMKNIETY', 'RURA', 'KATOWNIK', 'INNY'] as ShapeType[]).map((type) => {
-                    const label = 
-                      type === 'BLACHA' ? 'Blacha' :
-                      type === 'CEOWNIK' ? 'Ceownik' :
-                      type === 'DWUTEOWNIK' ? 'Dwuteownik' :
-                      type === 'PRET_OKRAGLY' ? 'Pręt okrągły' :
-                      type === 'PRET_KWADRATOWY' ? 'Pręt kwadratowy' :
-                      type === 'PRET_PLASKI' ? 'Pręt płaski' :
-                      type === 'RURA_OKRAGLA' ? 'Rura okrągła' :
-                      type === 'RURA' ? 'Rura' :
-                      type === 'KATOWNIK' ? 'Kątownik' :
-                      type === 'INNY' ? 'Inne' :
-                      'Profil zamknięty';
-                    return (
-                      <button
-                        key={type}
-                        type="button"
-                        onClick={() => handleEditTypeChange(type)}
-                        className={`py-1.5 px-2 text-xs font-semibold rounded-lg border transition-all cursor-pointer ${
-                          editType === type
-                            ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
-                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    );
-                  })}
+                  {([
+                    { type: 'CEOWNIK', label: 'Ceownik' },
+                    { type: 'DWUTEOWNIK', label: 'Dwuteownik' },
+                    { type: 'KATOWNIK', label: 'Kątownik' },
+                    { type: 'BLACHA', label: 'Blacha' },
+                    { type: 'PROFIL_ZAMKNIETY', label: 'Profil zamknięty' },
+                    { type: 'PRET_PLASKI', label: 'Płaskownik' },
+                    { type: 'RURA_OKRAGLA', label: 'Rura okrągła' },
+                    { type: 'PRET_OKRAGLY', label: 'Pręt okrągły' },
+                    { type: 'PRET_KWADRATOWY', label: 'Pręt kwadratowy' },
+                    { type: 'RURA', label: 'Rura ∅90' },
+                    { type: 'INNY', label: 'Inne' },
+                  ] as { type: ShapeType; label: string }[]).map(({ type, label }) => (
+                    <button
+                      key={type}
+                      type="button"
+                      onClick={() => handleEditTypeChange(type)}
+                      className={`py-1.5 px-2 text-xs font-semibold rounded-lg border transition-all cursor-pointer ${
+                        editType === type
+                          ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -657,7 +661,8 @@ export default function CalculationList({
               )}
 
               {/* Standard vs Custom toggle */}
-              {editType !== 'BLACHA' && editType !== 'INNY' && (
+              {/* Standard vs Custom toggle (only for CEOWNIK and DWUTEOWNIK) */}
+              {(editType === 'CEOWNIK' || editType === 'DWUTEOWNIK') && (
                 <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
                   <button
                     type="button"
@@ -685,7 +690,7 @@ export default function CalculationList({
               )}
 
               {/* Standard Profiles selects */}
-              {editType !== 'BLACHA' && editType !== 'INNY' && editIsStandard && (
+              {(editType === 'CEOWNIK' || editType === 'DWUTEOWNIK') && editIsStandard && (
                 <div className="grid grid-cols-2 gap-4 bg-slate-50 p-3.5 rounded-xl border border-slate-150">
                   <div>
                     <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
@@ -734,14 +739,111 @@ export default function CalculationList({
               )}
 
               {/* Dimensions Inputs */}
-              {editType !== 'INNY' && (
+              {editType === 'BLACHA' ? (
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-                      {editType === 'BLACHA' ? 'Grubość H (mm)' : 
-                       (editType === 'PRET_OKRAGLY' || editType === 'RURA' || editType === 'RURA_OKRAGLA') ? 'Średnica Ø (mm)' :
+                      Długość arkusza (mm)
+                    </label>
+                    <input
+                      type="number"
+                      step="1"
+                      value={editLength || ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(',', '.');
+                        setEditLength(raw === '' ? 0 : Number(raw));
+                      }}
+                      placeholder="np. 2000 lub 2500"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-800 focus:ring-1 focus:ring-orange-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                      Szerokość S (mm)
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={editWidth || ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(',', '.');
+                        setEditWidth(raw === '' ? 0 : Number(raw));
+                      }}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-800 focus:ring-1 focus:ring-orange-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                      Grubość H (mm)
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={editH || ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(',', '.');
+                        setEditH(raw === '' ? 0 : Number(raw));
+                      }}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-800 focus:ring-1 focus:ring-orange-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                      Ilość (szt.)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={editQuantity || ''}
+                      onChange={(e) => setEditQuantity(Math.max(1, Math.floor(Number(e.target.value))))}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-800 focus:ring-1 focus:ring-orange-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              ) : (editType === 'PROFIL_ZAMKNIETY' || editType === 'PRET_PLASKI') ? (
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                      {editType === 'PRET_PLASKI' ? 'Szerokość S (mm)' : 'Szerokość (mm)'}
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={editWidth || ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(',', '.');
+                        setEditWidth(raw === '' ? 0 : Number(raw));
+                      }}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-800 focus:ring-1 focus:ring-orange-500 focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                      {editType === 'PRET_PLASKI' ? 'Grubość H (mm)' : 'Wysokość H (mm)'}
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={editH || ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(',', '.');
+                        setEditH(raw === '' ? 0 : Number(raw));
+                      }}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-800 focus:ring-1 focus:ring-orange-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              ) : editType !== 'INNY' && (
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                      {(editType === 'PRET_OKRAGLY' || editType === 'RURA' || editType === 'RURA_OKRAGLA') ? 'Średnica Ø (mm)' :
                        editType === 'PRET_KWADRATOWY' ? 'Bok kwadratu a (mm)' :
-                       editType === 'PRET_PLASKI' ? 'Grubość H (mm)' :
                        editType === 'KATOWNIK' ? 'Ramię H (mm)' :
                        'Wysokość H (mm)'}
                     </label>
@@ -762,10 +864,7 @@ export default function CalculationList({
                   {editType !== 'PRET_OKRAGLY' && editType !== 'PRET_KWADRATOWY' && editType !== 'RURA' && editType !== 'RURA_OKRAGLA' && (
                     <div>
                       <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-                        {editType === 'BLACHA' ? 'Szerokość S (mm)' : 
-                         editType === 'PRET_PLASKI' ? 'Szerokość S (mm)' :
-                         editType === 'KATOWNIK' ? 'Ramię S (mm)' :
-                         'Szerokość półki S (mm)'}
+                        {editType === 'KATOWNIK' ? 'Ramię S (mm)' : 'Szerokość półki S (mm)'}
                       </label>
                       <input
                         type="number"
@@ -831,6 +930,50 @@ export default function CalculationList({
                       }`}
                     >
                       2. Wiertnicza
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Round Bar Type Selection for Edit Modal */}
+              {editType === 'PRET_OKRAGLY' && (
+                <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-2">
+                  <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                    Rodzaj pręta okrągłego
+                  </label>
+                  <div className="grid grid-cols-3 gap-2 bg-slate-200 p-0.5 rounded-lg">
+                    <button
+                      type="button"
+                      onClick={() => setEditRoundBarType('zwykly')}
+                      className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                        editRoundBarType === 'zwykly'
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-800'
+                      }`}
+                    >
+                      1. Zwykły
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditRoundBarType('ciagniony')}
+                      className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                        editRoundBarType === 'ciagniony'
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-800'
+                      }`}
+                    >
+                      2. Ciągniony
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditRoundBarType('zebrowany')}
+                      className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                        editRoundBarType === 'zebrowany'
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-800'
+                      }`}
+                    >
+                      3. Żebrowany
                     </button>
                   </div>
                 </div>
@@ -908,21 +1051,22 @@ export default function CalculationList({
               )}
 
               {/* Length & Quantity Inputs */}
+              {editType !== 'BLACHA' && (
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-                    {editType === 'BLACHA' ? 'Długość arkusza (mm)' : 'Długość (m)'}
+                    Długość (m)
                   </label>
                   <input
                     type="number"
-                    step={editType === 'BLACHA' ? '1' : 'any'}
+                    step="any"
                     disabled={editType === 'INNY' || (editType === 'RURA' && editPipeMode === 'pieces')}
                     value={(editType === 'INNY' || (editType === 'RURA' && editPipeMode === 'pieces')) ? '' : (editLength || '')}
                     onChange={(e) => {
                       const raw = e.target.value.replace(',', '.');
                       setEditLength(raw === '' ? 0 : Number(raw));
                     }}
-                    placeholder={(editType === 'INNY' || (editType === 'RURA' && editPipeMode === 'pieces')) ? 'Nie dotyczy' : (editType === 'BLACHA' ? 'np. 2000 lub 2500' : 'np. 6.0')}
+                    placeholder={(editType === 'INNY' || (editType === 'RURA' && editPipeMode === 'pieces')) ? 'Nie dotyczy' : 'np. 6.0'}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-800 focus:ring-1 focus:ring-orange-500 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
                   />
                 </div>
@@ -942,6 +1086,7 @@ export default function CalculationList({
                   />
                 </div>
               </div>
+              )}
 
               {/* Live Weight Info Section */}
               <div className="bg-slate-900 text-white rounded-xl p-4 flex items-center justify-between">
@@ -957,7 +1102,7 @@ export default function CalculationList({
                   ) : (
                     <>
                       <div>Jedn: {currentCalcEdit.unitWeight.toLocaleString('pl-PL', { minimumFractionDigits: 2 })} kg</div>
-                      <div>Przed: {editingItem.calculatedWeightTotal.toLocaleString('pl-PL', { minimumFractionDigits: 1 })} kg</div>
+                      <div>Przed: {(editingItem.calculatedWeightTotal ?? 0).toLocaleString('pl-PL', { minimumFractionDigits: 1 })} kg</div>
                     </>
                   )}
                 </div>
@@ -979,10 +1124,12 @@ export default function CalculationList({
                 disabled={
                   editType === 'INNY'
                     ? !editCustomName && !editCustomDimensions
-                    : !editH || 
-                      (editType !== 'PRET_OKRAGLY' && editType !== 'PRET_KWADRATOWY' && editType !== 'RURA' && editType !== 'RURA_OKRAGLA' && !editWidth) || 
-                      (editType !== 'RURA' && !editLength) || 
-                      !editQuantity
+                    : editType === 'RURA'
+                      ? !editH || (editPipeMode === 'pieces' ? !editQuantity : !editLength)
+                      : !editH || 
+                        (editType !== 'PRET_OKRAGLY' && editType !== 'PRET_KWADRATOWY' && editType !== 'RURA_OKRAGLA' && !editWidth) || 
+                        !editLength || 
+                        !editQuantity
                 }
                 className="px-4 py-2 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-xs font-bold cursor-pointer transition-colors"
               >
