@@ -473,7 +473,7 @@ export default function App() {
         <div className="flex items-center gap-3">
           <img src="/icon.svg" alt="Kalkulator Wag Stali" className="w-10 h-10 object-contain" referrerPolicy="no-referrer" />
           <h1 className="text-lg font-bold tracking-tight uppercase">
-            Biastal <span className="font-light text-slate-400">Kalkulator Wag</span>
+            Kalkulator <span className="font-light text-slate-400">Wag Stali</span>
           </h1>
         </div>
         
@@ -836,7 +836,6 @@ export default function App() {
                         { label: 'Blacha łezkowa (bl łezka)', value: 'Blacha łezkowa' },
                         { label: 'Holimodel (holi)', value: 'Holimodel' },
                         { label: 'Hardox', value: 'Hardox' },
-                        { label: 'Zaślepka PVC', value: 'Zaślepka PVC' },
                       ].map(preset => (
                         <button
                           key={preset.value}
@@ -862,7 +861,7 @@ export default function App() {
                       type="text"
                       value={customName}
                       onChange={(e) => setCustomName(e.target.value)}
-                      placeholder="np. Blacha łezkowa, Holimodel, Hardox, Zaślepka..."
+                      placeholder="np. Blacha łezkowa, Holimodel, Hardox..."
                       className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-lg text-base font-semibold focus:ring-2 focus:ring-orange-500 focus:outline-none transition-all text-slate-800 hover:border-slate-300"
                     />
                   </div>
@@ -897,9 +896,6 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="p-2.5 bg-slate-100/80 rounded-lg text-slate-600 text-xs border border-slate-200/80">
-                    💡 Pozycje nieliczone (0 kg): <span className="font-semibold text-slate-800">Blacha łezkowa (bl łezka)</span>, <span className="font-semibold text-slate-800">holimodel (holi)</span>, <span className="font-semibold text-slate-800">hardox</span> oraz drobne akcesoria montażowe. Standardowe blachy stalowe (np. 2000x2000) dodawaj w zakładce <span className="font-semibold text-orange-600">Blacha</span> z obliczaną wagą.
-                  </div>
                 </div>
               ) : (
                 <>

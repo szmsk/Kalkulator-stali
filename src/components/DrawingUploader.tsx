@@ -1119,7 +1119,6 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
                         { label: 'Blacha łezkowa (bl łezka)', value: 'Blacha łezkowa' },
                         { label: 'Holimodel (holi)', value: 'Holimodel' },
                         { label: 'Hardox', value: 'Hardox' },
-                        { label: 'Zaślepka PVC', value: 'Zaślepka PVC' },
                       ].map(preset => (
                         <button
                           key={preset.value}
@@ -1143,7 +1142,7 @@ export default function DrawingUploader({ onAnalysisComplete }: DrawingUploaderP
                       type="text"
                       value={editCustomName}
                       onChange={(e) => setEditCustomName(e.target.value)}
-                      placeholder="np. Blacha łezkowa, Holimodel, Hardox, Zaślepka PVC"
+                      placeholder="np. Blacha łezkowa, Holimodel, Hardox"
                       className="w-full bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-orange-500"
                     />
                   </div>
